@@ -2,6 +2,7 @@
 // IPC Handlers — 媒体文件相关
 // ============================================================
 
+import { nativeText } from '../application-menu'
 import { ipcMain, dialog, BrowserWindow } from 'electron'
 import { IPC_CHANNELS } from '../../shared/types'
 import { getMediaInfo } from '../services/media-engine'
@@ -44,18 +45,19 @@ export function registerMediaHandlers(): void {
     if (!win) return null
 
     const result = await dialog.showOpenDialog(win, {
+      title: nativeText('选择媒体文件', 'Select media'), buttonLabel: nativeText('打开', 'Open'),
       properties: ['openFile'],
       filters: [
         {
-          name: '媒体文件',
+          name: nativeText('媒体文件', 'Media files'),
           extensions: [...MEDIA_EXTENSIONS]
         },
         {
-          name: '视频文件',
+          name: nativeText('视频文件', 'Video files'),
           extensions: [...VIDEO_EXTENSIONS]
         },
         {
-          name: '音频文件',
+          name: nativeText('音频文件', 'Audio files'),
           extensions: [...AUDIO_EXTENSIONS]
         }
       ]
@@ -72,18 +74,19 @@ export function registerMediaHandlers(): void {
     if (!win) return null
 
     const result = await dialog.showOpenDialog(win, {
+      title: nativeText('选择媒体文件', 'Select media'), buttonLabel: nativeText('打开', 'Open'),
       properties: ['openFile', 'multiSelections'],
       filters: [
         {
-          name: '媒体文件',
+          name: nativeText('媒体文件', 'Media files'),
           extensions: [...MEDIA_EXTENSIONS]
         },
         {
-          name: '视频文件',
+          name: nativeText('视频文件', 'Video files'),
           extensions: [...VIDEO_EXTENSIONS]
         },
         {
-          name: '音频文件',
+          name: nativeText('音频文件', 'Audio files'),
           extensions: [...AUDIO_EXTENSIONS]
         }
       ]

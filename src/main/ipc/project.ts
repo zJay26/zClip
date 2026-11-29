@@ -1,3 +1,4 @@
+import { nativeText } from '../application-menu'
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { IPC_CHANNELS } from '../../shared/types'
 import type { ProjectData } from '../../shared/types'
@@ -35,8 +36,9 @@ export function registerProjectHandlers(): void {
     if (!win) return null
 
     const result = await dialog.showSaveDialog(win, {
+      title: nativeText('保存项目', 'Save project'), buttonLabel: nativeText('保存', 'Save'),
       defaultPath: defaultName.endsWith('.zclip') ? defaultName : `${defaultName}.zclip`,
-      filters: [{ name: 'zClip 项目', extensions: ['zclip'] }]
+      filters: [{ name: nativeText('zClip 项目', 'zClip projects'), extensions: ['zclip'] }]
     })
 
     if (result.canceled || !result.filePath) return null
@@ -50,8 +52,9 @@ export function registerProjectHandlers(): void {
     if (!win) return null
 
     const result = await dialog.showOpenDialog(win, {
+      title: nativeText('打开项目', 'Open project'), buttonLabel: nativeText('打开', 'Open'),
       properties: ['openFile'],
-      filters: [{ name: 'zClip 项目', extensions: ['zclip'] }]
+      filters: [{ name: nativeText('zClip 项目', 'zClip projects'), extensions: ['zclip'] }]
     })
 
     if (result.canceled || result.filePaths.length === 0) return null

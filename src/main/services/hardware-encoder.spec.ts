@@ -40,6 +40,10 @@ describe('hardware encoder arguments', () => {
     expect(getHardwareDecodeInputArgs('nvenc')).toEqual([
       '-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda'
     ])
+    expect(getHardwareDecodeInputArgs('amf', 'win32')).toEqual([
+      '-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11'
+    ])
+    expect(getHardwareDecodeInputArgs('amf', 'linux')).toEqual([])
     expect(getHardwareDecodeInputArgs('software')).toEqual([])
   })
 

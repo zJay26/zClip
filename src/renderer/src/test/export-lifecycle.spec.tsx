@@ -1,12 +1,13 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import type { ExportPipeline } from '../../../shared/types'
 import { useExport } from '../hooks/useExport'
 import { useProjectStore } from '../stores/project-store'
 
 describe('export lifecycle', () => {
   const api = { showSaveDialog: vi.fn(), startExport: vi.fn(), cancelExport: vi.fn(),
     onExportComplete: vi.fn(), onExportError: vi.fn(), onExportProgress: vi.fn() }
-  let complete: (path: string) => void
+  let complete: (path: string, pipeline?: ExportPipeline) => void
   let error: (message: string) => void
   let finish: (result: { success: boolean; error?: string }) => void
   beforeEach(() => {
@@ -101,6 +102,16 @@ describe('export lifecycle', () => {
     expect(result.current.exportProgress?.percent).toBe(100)
     act(() => vi.advanceTimersByTime(600))
     expect(onComplete).toHaveBeenCalledTimes(1)
+  })
+
+  test('reports the encoder from the successful attempt even for a very short export', async () => {
+    const { result } = renderHook(() => useExport())
+    let job!: Promise<boolean>
+    await act(async () => { job = result.current.startExport('original', 'high', 'mp4') })
+    act(() => complete('D:\\output.mp4', { encoder: 'libx264', decoder: 'software', pixelFilters: true, reason: 'encoder-retry' }))
+    await act(async () => { finish({ success: true }); await job })
+    expect(result.current.exportProgress?.pipeline?.encoder).toBe('libx264')
+    expect(useProjectStore.getState().toast?.message).toMatch(/libx264.*回退/)
   })
 
   test('ignores events from merge jobs when this hook has no active export', () => {

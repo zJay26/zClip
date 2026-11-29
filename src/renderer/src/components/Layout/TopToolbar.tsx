@@ -41,7 +41,7 @@ const TopToolbar: React.FC<TopToolbarProps> = ({
   onSaveProjectAs, onOpenRecentProject, onOpenExport, onClearCache, cacheLabel,
   missingMediaCount, onRelinkMissingMedia, exportButtonRef, onOpenHelp
 }) => {
-  const { language, theme, t, toggleLanguage, toggleTheme } = usePreferences()
+  const { theme, t, toggleLanguage, toggleTheme } = usePreferences()
   const fileName = sourceFile ? sourceFile.split(/[\\/]/).pop() : null
   const projectName = projectFilePath
     ? projectFilePath.split(/[\\/]/).pop()?.replace(/\.zclip$/i, '') || t('未命名项目', 'Untitled project')
@@ -101,10 +101,10 @@ const TopToolbar: React.FC<TopToolbarProps> = ({
           className="min-w-[3.25rem] px-1.5"
           leadingIcon={<Languages aria-hidden {...iconProps} />}
           onClick={toggleLanguage}
-          title={language === 'zh-CN' ? 'Switch to English' : '切换为中文'}
-          aria-label={language === 'zh-CN' ? 'Switch to English' : '切换为中文'}
+          title={t('切换为英语', 'Switch to Chinese')}
+          aria-label={t('切换为英语', 'Switch to Chinese')}
         >
-          {language === 'zh-CN' ? 'EN' : '中'}
+          {t('英语', '中文')}
         </Button>
       </div>
       {missingMediaCount > 0 && (

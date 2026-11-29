@@ -7,11 +7,13 @@ import { IPC_CHANNELS } from '../shared/types'
 import type {
   MediaInfo,
   MediaOperation,
+  AppLanguage,
   AudioFadeSegment,
   SubtitleCue,
   CacheStats,
   ExportOptions,
   ExportProgress,
+  ExportPipeline,
   ProjectData,
   RecentProject,
   TimelineClip,
@@ -65,9 +67,10 @@ export interface ElectronAPI {
   }) => Promise<{ success: boolean; error?: string }>
   cancelExport: () => void
   onExportProgress: (callback: (progress: ExportProgress) => void) => () => void
-  onExportComplete: (callback: (outputPath: string) => void) => () => void
+  onExportComplete: (callback: (outputPath: string, pipeline?: ExportPipeline) => void) => () => void
   onExportError: (callback: (error: string) => void) => () => void
   onOpenFile: (callback: (filePaths: string[]) => void) => () => void
+  setLanguage: (language: AppLanguage) => Promise<void>
   rendererReady: () => void
   onAppCloseRequest: (callback: () => Promise<AppCloseDecision>) => () => void
 }
@@ -156,8 +159,8 @@ const api: ElectronAPI = {
   },
 
   onExportComplete: (callback) => {
-    const handler = (_event: Electron.IpcRendererEvent, outputPath: string): void => {
-      callback(outputPath)
+    const handler = (_event: Electron.IpcRendererEvent, outputPath: string, pipeline?: ExportPipeline): void => {
+      callback(outputPath, pipeline)
     }
     ipcRenderer.on(IPC_CHANNELS.EXPORT_COMPLETE, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.EXPORT_COMPLETE, handler)
@@ -179,6 +182,7 @@ const api: ElectronAPI = {
     return () => ipcRenderer.removeListener(IPC_CHANNELS.OPEN_FILE, handler)
   },
 
+  setLanguage: (language) => ipcRenderer.invoke(IPC_CHANNELS.SET_LANGUAGE, language),
   rendererReady: () => ipcRenderer.send(IPC_CHANNELS.RENDERER_READY),
 
   onAppCloseRequest: (callback) => {

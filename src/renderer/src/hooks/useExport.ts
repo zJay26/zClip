@@ -6,7 +6,9 @@ import { useEffect, useCallback, useRef } from 'react'
 import { useProjectStore } from '../stores/project-store'
 import { useShallow } from 'zustand/react/shallow'
 import type {
+  ExportAcceleration,
   ExportCustomOptions,
+  ExportPipeline,
   ExportOptions,
   ResolutionPreset,
   QualityPreset,
@@ -17,10 +19,28 @@ import { sliceSubtitles } from '../../../shared/subtitles'
 import { getClipTimelineRange } from '../../../shared/timeline-utils'
 import { translate } from '../contexts/preferences'
 
+export function pipelineNote(reason: ExportPipeline['reason']): string {
+  switch (reason) {
+    case 'unavailable': return translate('未检测到可用硬件编码器，使用软件编码', 'No usable hardware encoder. Using software encoding.')
+    case 'software-requested': return translate('已选择软件编码', 'Software encoding selected.')
+    case 'decode-retry': return translate('硬件解码路径失败，改用 CPU 解码并保留硬件编码', 'Hardware decode path failed. Switched to CPU decoding with hardware encoding.')
+    case 'encoder-retry': return translate('硬件导出失败，已回退到软件编码', 'Hardware export failed. Switched to software encoding.')
+    default: return ''
+  }
+}
+
 export type ExportScope =
   | { mode: 'timeline' }
   | { mode: 'selection' }
   | { mode: 'range'; startTime: number; endTime: number }
+
+interface ActiveExport {
+  canceled: boolean
+  started: boolean
+  errorSeen: boolean
+  outputPath?: string
+  pipeline?: ExportPipeline
+}
 
 interface UseExportOptions {
   /** 导出成功后的回调（用于关闭弹窗等） */
@@ -67,7 +87,7 @@ export function useExport(opts?: UseExportOptions) {
   // Use ref so the IPC listener always sees the latest callback
   const onCompleteRef = useRef(opts?.onComplete)
   onCompleteRef.current = opts?.onComplete
-  const activeJobRef = useRef<{ canceled: boolean; started: boolean; errorSeen: boolean; outputPath?: string } | null>(null)
+  const activeJobRef = useRef<ActiveExport | null>(null)
   const completionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Listen for export events from main process
@@ -75,9 +95,12 @@ export function useExport(opts?: UseExportOptions) {
     const unsubProgress = window.api.onExportProgress((progress) => {
       if (activeJobRef.current && !activeJobRef.current.canceled) setExportProgress(progress)
     })
-    const unsubComplete = window.api.onExportComplete((outputPath) => {
+    const unsubComplete = window.api.onExportComplete((outputPath, pipeline) => {
       const job = activeJobRef.current
-      if (job && !job.canceled) job.outputPath = outputPath
+      if (job && !job.canceled) {
+        job.outputPath = outputPath
+        job.pipeline = pipeline
+      }
     })
     const unsubError = window.api.onExportError((error) => {
       const job = activeJobRef.current
@@ -104,7 +127,8 @@ export function useExport(opts?: UseExportOptions) {
       format: ExportFormat,
       gifLoop: GifLoopMode = 'infinite',
       scope: ExportScope = { mode: 'timeline' },
-      customOptions?: ExportCustomOptions
+      customOptions?: ExportCustomOptions,
+      acceleration?: ExportAcceleration
     ): Promise<boolean> => {
       if ((!mediaInfo && clips.length === 0) || activeJobRef.current || useProjectStore.getState().exporting) return false
       if (completionTimerRef.current) {
@@ -150,7 +174,7 @@ export function useExport(opts?: UseExportOptions) {
         range = { startTime, endTime }
       }
 
-      const job = { canceled: false, started: false, errorSeen: false, outputPath: undefined as string | undefined }
+      const job: ActiveExport = { canceled: false, started: false, errorSeen: false }
       activeJobRef.current = job
       setExporting(true)
       setExportProgress(null)
@@ -160,7 +184,7 @@ export function useExport(opts?: UseExportOptions) {
         const outputPath = await window.api.showSaveDialog(`${nameWithoutExt}_edited.${format}`)
         if (!outputPath || job.canceled) return false
         const exportOptions: ExportOptions = {
-          format, resolution, quality,
+          format, resolution, quality, acceleration,
           customOptions: quality === 'custom' ? customOptions : undefined,
           outputPath, range, projectSettings,
           gifLoop: isAnimatedImageFormat(format) ? gifLoop : undefined
@@ -173,8 +197,12 @@ export function useExport(opts?: UseExportOptions) {
         })
         if (job.canceled) return false
         if (!result.success) throw new Error(result.error || translate('未知错误', 'Unknown error'))
-        setExportProgress({ percent: 100, currentTime: 0, speed: '', eta: '' })
-        showToast(translate(`导出完成：${job.outputPath || outputPath}`, `Export complete: ${job.outputPath || outputPath}`), 'success')
+        const last = useProjectStore.getState().exportProgress
+        const pipeline = job.pipeline ?? last?.pipeline
+        setExportProgress({ percent: 100, currentTime: last?.currentTime ?? 0, speed: last?.speed ?? '', eta: '', pipeline })
+        const detail = pipeline ? [pipeline.encoder, pipelineNote(pipeline.reason)].filter(Boolean).join(' · ') : ''
+        const destination = job.outputPath || outputPath
+        showToast([translate(`导出完成：${destination}`, `Export complete: ${destination}`), detail].filter(Boolean).join(' · '), 'success')
         completionTimerRef.current = setTimeout(() => {
           completionTimerRef.current = null
           onCompleteRef.current?.()

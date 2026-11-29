@@ -1,23 +1,22 @@
 import { spawn } from 'child_process'
 import os from 'os'
+import type { MediaInfo } from '../../shared/types'
 import { ffmpegPath, terminateProcess } from './ffmpeg'
 import type { ResolvedExportEncodingOptions } from './export-quality'
 
 export type H264EncoderKind = 'software' | 'nvenc' | 'qsv' | 'amf'
 
-const HARDWARE_ENCODERS: Array<{ kind: Exclude<H264EncoderKind, 'software'>; codec: string }> = [
-  { kind: 'nvenc', codec: 'h264_nvenc' },
-  { kind: 'qsv', codec: 'h264_qsv' },
-  { kind: 'amf', codec: 'h264_amf' }
-]
+export const H264_FRAME_FORMAT = { nvenc: 'cuda', qsv: 'qsv', amf: 'd3d11', software: 'yuv420p' } as const
+const HARDWARE_ENCODERS = { nvenc: 'h264_nvenc', qsv: 'h264_qsv', amf: 'h264_amf' } as const
 
 let detectedEncoder: Promise<H264EncoderKind> | null = null
 
-function probeEncoder(codec: string): Promise<boolean> {
+export function probeH264Encoder(kind: Exclude<H264EncoderKind, 'software'>): Promise<boolean> {
+  const codec = HARDWARE_ENCODERS[kind]
   return new Promise((resolve) => {
     const proc = spawn(ffmpegPath, [
       '-hide_banner', '-loglevel', 'error',
-      '-f', 'lavfi', '-i', 'color=c=black:s=64x64:r=30:d=0.1',
+      '-f', 'lavfi', '-i', 'color=c=black:s=640x360:r=30:d=0.1',
       '-frames:v', '1', '-vf', 'format=nv12', '-an',
       '-c:v', codec,
       '-f', 'null', '-'
@@ -47,8 +46,8 @@ function probeEncoder(codec: string): Promise<boolean> {
 export function detectPreferredH264Encoder(): Promise<H264EncoderKind> {
   if (detectedEncoder) return detectedEncoder
   detectedEncoder = (async () => {
-    for (const candidate of HARDWARE_ENCODERS) {
-      if (await probeEncoder(candidate.codec)) return candidate.kind
+    for (const kind of ['nvenc', 'qsv', 'amf'] as const) {
+      if (await probeH264Encoder(kind)) return kind
     }
     return 'software'
   })()
@@ -80,7 +79,7 @@ export function getH264EncoderArgs(
   const bitrate = encoding.videoBitrateKbps
   if (kind === 'nvenc') {
     const args = [
-      '-c:v', 'h264_nvenc',
+      '-c:v', HARDWARE_ENCODERS.nvenc,
       '-preset', nvencPreset(encoding.h264Preset),
       '-tune', 'hq'
     ]
@@ -91,7 +90,7 @@ export function getH264EncoderArgs(
   }
   if (kind === 'qsv') {
     const args = [
-      '-c:v', 'h264_qsv',
+      '-c:v', HARDWARE_ENCODERS.qsv,
       '-preset', qsvPreset(encoding.h264Preset)
     ]
     if (!hardwareFrames) args.push('-pix_fmt', 'nv12')
@@ -105,7 +104,7 @@ export function getH264EncoderArgs(
       : ['medium', 'fast'].includes(encoding.h264Preset)
         ? 'balanced'
         : 'speed'
-    const args = ['-c:v', 'h264_amf', '-quality', quality]
+    const args = ['-c:v', HARDWARE_ENCODERS.amf, '-quality', quality]
     if (!hardwareFrames) args.push('-pix_fmt', 'nv12')
     if (bitrate) args.push('-rc', 'vbr_peak', '-b:v', `${bitrate}k`)
     else {
@@ -125,11 +124,17 @@ export function getH264EncoderArgs(
   return args
 }
 
-export function getHardwareDecodeInputArgs(kind: H264EncoderKind): string[] {
-  if (kind === 'qsv') return ['-hwaccel', 'qsv', '-hwaccel_output_format', 'qsv']
-  if (kind === 'nvenc') return ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
-  if (kind === 'amf') return ['-hwaccel', 'd3d11va', '-hwaccel_output_format', 'd3d11']
-  return []
+// Unknown metadata in older projects, rotated inputs and non-8-bit formats
+// keep the software decoder and its existing conversion/autorotation logic.
+export function canDecodeH264Frames(info: MediaInfo): boolean {
+  return info.hasVideo && info.videoCodec.toLowerCase() === 'h264' && info.rotation === 0 &&
+    (info.pixelFormat === 'yuv420p' || info.pixelFormat === 'nv12')
+}
+
+export function getHardwareDecodeInputArgs(kind: H264EncoderKind, platform = process.platform): string[] {
+  if (kind === 'software' || (kind === 'amf' && platform !== 'win32')) return []
+  const format = H264_FRAME_FORMAT[kind]
+  return ['-hwaccel', kind === 'amf' ? 'd3d11va' : format, '-hwaccel_output_format', format]
 }
 
 export function getVp9ParallelArgs(width: number): string[] {
