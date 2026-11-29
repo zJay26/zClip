@@ -4,10 +4,11 @@
 // ============================================================
 
 import React, { useEffect, useRef, useState } from 'react'
-import { useExport, type ExportScope } from '../../hooks/useExport'
+import { pipelineNote, useExport, type ExportScope } from '../../hooks/useExport'
 import { useProjectStore } from '../../stores/project-store'
 import { useShallow } from 'zustand/react/shallow'
 import type {
+  ExportAcceleration,
   ExportCustomOptions,
   ExportFormat,
   GifDither,
@@ -26,6 +27,10 @@ interface ExportDialogProps {
   open: boolean
   onClose: () => void
   originRef?: React.RefObject<HTMLElement | null>
+}
+
+const HARDWARE_ENCODER_NAMES: Record<string, string> = {
+  h264_nvenc: 'NVIDIA NVENC', h264_qsv: 'Intel Quick Sync', h264_amf: 'AMD AMF'
 }
 
 const RESOLUTIONS: { value: ResolutionPreset; label: string; labelEn?: string }[] = [
@@ -62,15 +67,15 @@ const AUDIO_FORMATS: { value: ExportFormat; label: string; labelEn?: string }[] 
 ]
 
 const H264_PRESETS: { value: H264Preset; label: string }[] = [
-  { value: 'ultrafast', label: 'ultrafast' },
-  { value: 'superfast', label: 'superfast' },
-  { value: 'veryfast', label: 'veryfast' },
-  { value: 'faster', label: 'faster' },
-  { value: 'fast', label: 'fast' },
-  { value: 'medium', label: 'medium' },
-  { value: 'slow', label: 'slow' },
-  { value: 'slower', label: 'slower' },
-  { value: 'veryslow', label: 'veryslow' }
+  { value: 'ultrafast', label: '最快' },
+  { value: 'superfast', label: '超快' },
+  { value: 'veryfast', label: '很快' },
+  { value: 'faster', label: '较快' },
+  { value: 'fast', label: '快' },
+  { value: 'medium', label: '中等' },
+  { value: 'slow', label: '慢' },
+  { value: 'slower', label: '较慢' },
+  { value: 'veryslow', label: '很慢' }
 ]
 
 const DEFAULT_CUSTOM_OPTIONS: ExportCustomOptions = {
@@ -144,10 +149,10 @@ function getQualityDescription(quality: QualityPreset, format: ExportFormat): st
     return `${profile.opusBitrateKbps} kbps`
   }
   if (format === 'wav') {
-    return translate(`最高 ${sampleRateKHz} kHz · ${profile.pcmBitDepth}-bit PCM`, `Up to ${sampleRateKHz} kHz · ${profile.pcmBitDepth}-bit PCM`)
+    return translate(`最高 ${sampleRateKHz} kHz · ${profile.pcmBitDepth} 位 PCM`, `Up to ${sampleRateKHz} kHz · ${profile.pcmBitDepth}-bit PCM`)
   }
   return translate(
-    `最高 ${sampleRateKHz} kHz · ${Math.min(24, profile.pcmBitDepth)}-bit · 压缩级别 ${profile.flacCompressionLevel}`,
+    `最高 ${sampleRateKHz} kHz · ${Math.min(24, profile.pcmBitDepth)} 位 · 压缩级别 ${profile.flacCompressionLevel}`,
     `Up to ${sampleRateKHz} kHz · ${Math.min(24, profile.pcmBitDepth)}-bit · Compression ${profile.flacCompressionLevel}`
   )
 }
@@ -193,6 +198,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
   const { t } = usePreferences()
   const [resolution, setResolution] = useState<ResolutionPreset>('original')
   const [quality, setQuality] = useState<QualityPreset>('high')
+  const [acceleration, setAcceleration] = useState<ExportAcceleration>('auto')
   const [customOptions, setCustomOptions] = useState<ExportCustomOptions>(DEFAULT_CUSTOM_OPTIONS)
   const [format, setFormat] = useState<ExportFormat>('mp4')
   const [gifLoop, setGifLoop] = useState<GifLoopMode>('infinite')
@@ -281,6 +287,11 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
 
   useEffect(() => {
     if (!exportProgress) return
+    if (exportProgress.starting) {
+      etaEstimatorRef.current = null
+      setEtaFallbackText('')
+      return
+    }
     if (exportProgress.eta) {
       setEtaFallbackText(exportProgress.eta)
       return
@@ -345,7 +356,8 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
       format,
       gifLoop,
       scope,
-      customOptions
+      customOptions,
+      h264Format && !effectiveAudioOnly ? acceleration : undefined
     )
     if (!started) {
       setStep('configure')
@@ -369,6 +381,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
   const canStartExport = Boolean(format && quality) &&
     rangeValid &&
     (exportMode !== 'selection' || selectedClipIds.length > 0)
+  const pipeline = exportProgress?.pipeline
   const progressPercentText = exportProgress ? `${exportProgress.percent.toFixed(1)}%` : t('准备中…', 'Preparing…')
   const speedValue = parseSpeedValue(exportProgress?.speed)
   const progressSpeedText = speedValue
@@ -454,6 +467,22 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
               </div>
             </div>
 
+            {h264Format && !effectiveAudioOnly && (
+              <label className="block space-y-1 text-xs text-text-secondary">
+                <span>{t('视频硬件加速', 'Video acceleration')}</span>
+                <select className="ui-input w-full" value={acceleration}
+                  onChange={(event) => setAcceleration(event.target.value as ExportAcceleration)}>
+                  <option value="auto">{t('自动（优先硬件编码）', 'Auto (prefer hardware encoding)')}</option>
+                  <option value="prefer-hardware-decode">{t('含滤镜时也尝试硬件解码', 'Try hardware decoding with filters too')}</option>
+                  <option value="software">{t('仅使用 CPU', 'CPU only')}</option>
+                </select>
+                {acceleration === 'prefer-hardware-decode' && <span className="block text-text-muted">
+                  {t('字幕、转场和多轨画面仍由 CPU 合成。传回内存的开销因设备而异。',
+                    'Subtitles, transitions and layers use CPU compositing. Frame transfer costs vary by device.')}
+                </span>}
+              </label>
+            )}
+
             <div>
               <label className="text-xs font-medium text-text-secondary uppercase tracking-wider block mb-2">{t('质量', 'Quality')}</label>
               <div className="space-y-1">
@@ -485,7 +514,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                 <div className="mt-2 grid grid-cols-2 gap-2 rounded-md border border-border-subtle bg-panel-muted/50 p-3">
                   {showCustomCrf && (
                     <label>
-                      <span className="mb-1 block text-xs text-text-muted">CRF</span>
+                      <span className="mb-1 block text-xs text-text-muted">{t('质量系数（CRF）', 'CRF')}</span>
                       <input
                         type="number"
                         min={0}
@@ -511,7 +540,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   )}
                   {showCustomH264Preset && (
                     <label>
-                      <span className="mb-1 block text-xs text-text-muted">H.264 preset</span>
+                      <span className="mb-1 block text-xs text-text-muted">{t('H.264 编码速度预设', 'H.264 preset')}</span>
                       <select
                         className="ui-input w-full"
                         value={customOptions.h264Preset ?? 'medium'}
@@ -521,7 +550,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                       >
                         {H264_PRESETS.map((preset) => (
                           <option key={preset.value} value={preset.value}>
-                            {preset.label}
+                            {t(preset.label, preset.value)}
                           </option>
                         ))}
                       </select>
@@ -529,7 +558,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   )}
                   {showCustomVp9CpuUsed && (
                     <label>
-                      <span className="mb-1 block text-xs text-text-muted">VP9 CPU-used</span>
+                      <span className="mb-1 block text-xs text-text-muted">{t('VP9 编码速度等级', 'VP9 CPU-used')}</span>
                       <input
                         type="number"
                         min={0}
@@ -618,9 +647,9 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                             setCustomOptions((prev) => ({ ...prev, gifDither: e.target.value as GifDither }))
                           }
                         >
-                          <option value="sierra2_4a">{t('Sierra（细腻）', 'Sierra (fine)')}</option>
-                          <option value="floyd_steinberg">Floyd–Steinberg</option>
-                          <option value="bayer">{t('Bayer（体积优先）', 'Bayer (smaller file)')}</option>
+                          <option value="sierra2_4a">{t('塞拉（细腻）', 'Sierra (fine)')}</option>
+                          <option value="floyd_steinberg">{t('弗洛伊德–斯坦伯格', 'Floyd–Steinberg')}</option>
+                          <option value="bayer">{t('拜耳（体积优先）', 'Bayer (smaller file)')}</option>
                         </select>
                       </label>
                     </>
@@ -655,9 +684,9 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                             }))
                           }
                         >
-                          <option value={16}>16-bit</option>
-                          <option value={24}>24-bit</option>
-                          {format === 'wav' && <option value={32}>32-bit</option>}
+                          <option value={16}>{t('16 位', '16-bit')}</option>
+                          <option value={24}>{t('24 位', '24-bit')}</option>
+                          {format === 'wav' && <option value={32}>{t('32 位', '32-bit')}</option>}
                         </select>
                       </label>
                     </>
@@ -805,6 +834,19 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
               <span className="text-sm font-medium text-text-secondary">{t('导出执行中', 'Export in progress')}</span>
               <span className="text-base font-semibold tabular-nums text-text-primary">{progressPercentText}</span>
             </div>
+            {pipeline && (
+              <div className="space-y-1 rounded-md border border-border px-3 py-2 text-xs text-text-secondary" role="status">
+                <p>{exportProgress?.starting ? t('正在启动编码器', 'Starting encoder') : t('当前编码器', 'Current encoder')}
+                  {' · '}{HARDWARE_ENCODER_NAMES[pipeline.encoder] ?? t('CPU 软件编码', 'CPU software encoding')}
+                  {' · '}<strong className="text-text-primary">{pipeline.encoder}</strong>
+                </p>
+                {pipeline.decoder !== 'none' && <p>
+                  {t('视频解码', 'Video decoding')}{' · '}{pipeline.decoder === 'software' ? 'CPU' : pipeline.decoder.toUpperCase()}
+                  {'　'}{t('画面滤镜', 'Video filters')}{' · '}{pipeline.pixelFilters ? 'CPU' : t('无需像素合成', 'No pixel compositing')}
+                </p>}
+                {pipeline.reason && <p>{pipelineNote(pipeline.reason)}</p>}
+              </div>
+            )}
             <ProgressBar value={exportProgress?.percent ?? 0} />
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-md border border-border bg-panel-hover/30 px-3 py-2">

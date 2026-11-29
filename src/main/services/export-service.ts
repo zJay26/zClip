@@ -4,13 +4,15 @@
 
 import { sliceSubtitles } from '../../shared/subtitles'
 import { buildSubtitleScript } from './subtitle-script'
-import { BrowserWindow } from 'electron'
+import type { BrowserWindow } from 'electron'
 import type {
   AudioFadeSegment,
   SubtitleCue,
   MediaInfo,
   MediaOperation,
+  ExportAcceleration,
   ExportOptions,
+  ExportPipeline,
   ExportRange,
   ProjectSettings,
   ResolutionPreset,
@@ -48,7 +50,10 @@ import { randomUUID } from 'crypto'
 import os from 'os'
 import { authorizeMediaPath } from '../security/media-access'
 import {
+  H264_FRAME_FORMAT,
+  canDecodeH264Frames,
   detectPreferredH264Encoder,
+  getHardwareDecodeInputArgs,
   getH264EncoderArgs,
   getVp9ParallelArgs,
   type H264EncoderKind
@@ -531,6 +536,13 @@ export function sliceTimelineForRange(
   }
 }
 
+// Capture this before asynchronous authorization/probing as cancellation can
+// arrive before the first FFmpeg process has been launched.
+let cancellation = new AbortController()
+export function exportCancellationSignal(): AbortSignal {
+  return cancellation.signal
+}
+
 let currentExportProcess: ChildProcess | null = null
 let currentExportCancelled = false
 let currentExportAbortController: AbortController | null = null
@@ -612,6 +624,22 @@ function buildEta(
   return etaText
 }
 
+// Read the concrete command before a long filter graph is spilled to a file.
+export function describeExportPipeline(args: string[], stream: 'video' | 'audio', format: ExportOptions['format'],
+  reason?: ExportPipeline['reason']): ExportPipeline | undefined {
+  const codecIndex = args.indexOf(stream === 'video' ? '-c:v' : '-c:a')
+  const encoder = codecIndex >= 0 ? args[codecIndex + 1] : format === 'gif' ? 'gif' : undefined
+  if (!encoder) return
+  const accelIndex = args.indexOf('-hwaccel')
+  const accel = accelIndex >= 0 ? args[accelIndex + 1] : undefined
+  const decoder = stream === 'audio' ? 'none' :
+    accel === 'cuda' || accel === 'qsv' || accel === 'd3d11va' ? accel : 'software'
+  const filterIndex = args.includes('-vf') ? args.indexOf('-vf') : args.indexOf('-filter_complex')
+  const graph = filterIndex >= 0 ? args[filterIndex + 1] : ''
+  const pixelFilters = stream === 'video' && Boolean(graph) && (decoder === 'software' || graph.includes('hwdownload'))
+  return { encoder, decoder, pixelFilters, reason }
+}
+
 interface ExportJobOptions {
   workingDirectory?: string
   prepass?: {
@@ -620,7 +648,9 @@ interface ExportJobOptions {
     outputPath: string
     progressWeight: number
   }
+  encodeOnlyArgs?: string[]
   fallbackArgs?: string[]
+  acceleration?: ExportAcceleration
   cleanupPaths?: string[]
 }
 
@@ -637,15 +667,17 @@ export async function runExportJob(
     throw new Error('已有导出任务正在运行')
   }
 
-  const startedAt = Date.now()
+  let startedAt = Date.now()
+  let pipeline: ExportPipeline | undefined
   const etaHistory: number[] = []
   const lastEtaRef = { value: '' }
-  const onProgress = (progress: FFmpegProgress, offset: number, span: number): void => {
+  const onProgress = (progress: FFmpegProgress, offset: number, span: number, starting = false): void => {
     if (win.isDestroyed()) return
     const mappedPercent = offset + progress.percent * span / 100
     const normalizedPercent = Math.round(mappedPercent * 100) / 100
     const mappedTime = duration * normalizedPercent / 100
     win.webContents.send(IPC_CHANNELS.EXPORT_PROGRESS, {
+      ...(pipeline && { pipeline, starting }),
       percent: normalizedPercent,
       currentTime: mappedTime,
       speed: progress.speed,
@@ -664,7 +696,6 @@ export async function runExportJob(
     next[next.length - 1] = actualPath
     return next
   }
-  const actualArgs = withOutputPath(args, outputPath, tempPath)
   const verificationController = new AbortController()
   let resolveSettled!: () => void
   const settled = new Promise<void>((resolve) => {
@@ -680,17 +711,23 @@ export async function runExportJob(
     progressOffset: number,
     progressSpan: number
   ): Promise<void> => {
-    const launched = runFFmpeg(
-      stageArgs,
-      stageDuration,
-      (progress) => onProgress(progress, progressOffset, progressSpan),
-      options.workingDirectory
-    )
-    currentExportProcess = launched.process
+    const materialized = await materializeFilterGraph(stageArgs)
     try {
-      await launched.promise
+      if (currentExportCancelled) throw new Error('导出已取消')
+      const launched = runFFmpeg(
+        materialized.args, stageDuration,
+        (progress) => onProgress(progress, progressOffset, progressSpan),
+        options.workingDirectory
+      )
+      currentExportProcess = launched.process
+      if (pipeline) onProgress({ percent: 0, time: 0, speed: '' }, progressOffset, progressSpan, true)
+      try {
+        await launched.promise
+      } finally {
+        if (currentExportProcess === launched.process) currentExportProcess = null
+      }
     } finally {
-      if (currentExportProcess === launched.process) currentExportProcess = null
+      if (materialized.scriptPath) await fs.unlink(materialized.scriptPath).catch(() => {})
     }
   }
 
@@ -698,22 +735,36 @@ export async function runExportJob(
     const prepassWeight = Math.max(0, Math.min(80, options.prepass?.progressWeight ?? 0))
     if (options.prepass) {
       await fs.unlink(options.prepass.outputPath).catch(() => {})
+      pipeline = describeExportPipeline(options.prepass.args, expectedStreamKind, format)
       await runStage(options.prepass.args, options.prepass.duration, 0, prepassWeight)
       const paletteStat = await fs.stat(options.prepass.outputPath)
       if (!paletteStat.isFile() || paletteStat.size <= 0) throw new Error('GIF 调色板生成失败')
       if (currentExportCancelled) return
     }
 
-    try {
-      await runStage(actualArgs, duration, prepassWeight, 100 - prepassWeight)
-    } catch (error) {
-      if (!options.fallbackArgs || currentExportCancelled) throw error
-      // Runtime probing can succeed while a real project still hits a driver,
-      // pixel-format or resolution limitation. Retry the exact same graph with
-      // the software encoder before surfacing an error to the user.
-      await fs.unlink(tempPath).catch(() => {})
-      const fallbackActualArgs = withOutputPath(options.fallbackArgs, outputPath, tempPath)
-      await runStage(fallbackActualArgs, duration, prepassWeight, 100 - prepassWeight)
+    const attempts: { args: string[]; reason?: ExportPipeline['reason'] }[] = [{ args }]
+    if (options.encodeOnlyArgs) attempts.push({ args: options.encodeOnlyArgs, reason: 'decode-retry' })
+    if (options.fallbackArgs) attempts.push({ args: options.fallbackArgs, reason: 'encoder-retry' })
+    for (let index = 0; index < attempts.length; index++) {
+      const attempt = attempts[index]
+      if (currentExportCancelled) return
+      pipeline = describeExportPipeline(attempt.args, expectedStreamKind, format, attempt.reason)
+      if (pipeline?.encoder === 'libx264' && !pipeline.reason) {
+        pipeline.reason = options.acceleration === 'software' ? 'software-requested' : 'unavailable'
+      }
+      if (index > 0) {
+        startedAt = Date.now()
+        etaHistory.length = 0
+        lastEtaRef.value = ''
+      }
+      const actualArgs = withOutputPath(attempt.args, outputPath, tempPath)
+      try {
+        await runStage(actualArgs, duration, prepassWeight, 100 - prepassWeight)
+        break
+      } catch (error) {
+        if (currentExportCancelled || index === attempts.length - 1) throw error
+        await fs.unlink(tempPath).catch(() => {})
+      }
     }
     if (currentExportCancelled) {
       return
@@ -737,10 +788,10 @@ export async function runExportJob(
       await fs.unlink(tempPath).catch(() => {})
       return
     }
-    await commitExportOutput(tempPath, outputPath)
+    await commitExportOutput(tempPath, outputPath, verificationController.signal)
     authorizeMediaPath(outputPath)
     if (!currentExportCancelled && !win.isDestroyed()) {
-      win.webContents.send(IPC_CHANNELS.EXPORT_COMPLETE, outputPath)
+      win.webContents.send(IPC_CHANNELS.EXPORT_COMPLETE, outputPath, pipeline)
     }
   } catch (error) {
     if (currentExportCancelled) {
@@ -764,7 +815,7 @@ export async function runExportJob(
   }
 }
 
-export async function commitExportOutput(tempPath: string, outputPath: string): Promise<void> {
+export async function commitExportOutput(tempPath: string, outputPath: string, signal?: AbortSignal): Promise<void> {
   const backupPath = `${outputPath}.${randomUUID()}.bak`
   let hasBackup = false
   try {
@@ -783,6 +834,7 @@ export async function commitExportOutput(tempPath: string, outputPath: string): 
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
+    signal?.throwIfAborted()
     await fs.rename(tempPath, outputPath)
     if (hasBackup) await fs.unlink(backupPath).catch(() => {})
   } catch (error) {
@@ -802,64 +854,39 @@ export async function startExport(
   mediaInfo: MediaInfo,
   operations: MediaOperation[],
   exportOptions: ExportOptions,
-  win: BrowserWindow
+  win: BrowserWindow,
+  signal = exportCancellationSignal(),
+  subtitles: SubtitleCue[] = []
 ): Promise<void> {
+  // A caller without a clip list can still supply captions, visual edits or
+  // a project canvas. Those require the same graph as the timeline editor.
+  const settings = exportOptions.projectSettings
+  if (mediaInfo.hasVideo && (subtitles.length || exportOptions.range ||
+      (settings && (settings.canvas.preset !== 'source' || settings.frameRate !== undefined)) ||
+      operations.some((op) => op.enabled && (op.type === 'fade' || op.type === 'transform')))) {
+    const clip: TimelineClip = { id: 'source', groupId: 'source', track: 'video', trackIndex: 0,
+      filePath: mediaInfo.filePath, mediaInfo, startTime: 0, duration: mediaInfo.duration }
+    return startTimelineExport([clip], { [clip.id]: operations }, exportOptions, win, [], [], subtitles, signal)
+  }
   const resolution = RESOLUTION_MAP[exportOptions.resolution]
   const encoding = resolveExportEncodingOptions(exportOptions)
 
   // Calculate effective duration for progress tracking
   const duration = getVisibleDurationFromOps(mediaInfo.duration, operations)
-  const h264Encoder = mediaInfo.hasVideo && isH264Format(exportOptions.format)
+  const h264Encoder = exportOptions.acceleration !== 'software' && mediaInfo.hasVideo && isH264Format(exportOptions.format)
     ? await detectPreferredH264Encoder()
     : 'software'
   const palettePath = exportOptions.format === 'gif'
     ? path.join(os.tmpdir(), `zclip-palette-${process.pid}-${randomUUID()}.png`)
     : null
-  const args = buildFFmpegArgs(
-    mediaInfo.filePath,
-    exportOptions.outputPath,
-    operations,
-    mediaInfo,
-    {
-      ...encoding,
-      resolution,
-      format: exportOptions.format,
-      gifLoop: exportOptions.gifLoop,
-      gifPalettePass: palettePath ? { mode: 'use', palettePath } : undefined,
-      h264Encoder
-    }
-  )
-  const paletteArgs = palettePath
-    ? buildFFmpegArgs(
-        mediaInfo.filePath,
-        palettePath,
-        operations,
-        mediaInfo,
-        {
-          ...encoding,
-          resolution,
-          format: exportOptions.format,
-          gifLoop: exportOptions.gifLoop,
-          gifPalettePass: { mode: 'generate', palettePath }
-        }
-      )
-    : null
-  const fallbackArgs = h264Encoder !== 'software'
-    ? buildFFmpegArgs(
-        mediaInfo.filePath,
-        exportOptions.outputPath,
-        operations,
-        mediaInfo,
-        {
-          ...encoding,
-          resolution,
-          format: exportOptions.format,
-          gifLoop: exportOptions.gifLoop,
-          h264Encoder: 'software'
-        }
-      )
-    : undefined
-
+  if (signal.aborted) return
+  const compile = (encoder: H264EncoderKind, decodePolicy = exportOptions.acceleration,
+    palette?: { mode: 'use' | 'generate'; palettePath: string }): string[] =>
+    buildFFmpegArgs(mediaInfo.filePath, palette?.mode === 'generate' ? palette.palettePath : exportOptions.outputPath,
+      operations, mediaInfo, { ...encoding, resolution, format: exportOptions.format, gifLoop: exportOptions.gifLoop,
+        h264Encoder: encoder, decodePolicy, gifPalettePass: palette })
+  const args = compile(h264Encoder, exportOptions.acceleration, palettePath ? { mode: 'use', palettePath } : undefined)
+  const paletteArgs = palettePath ? compile('software', 'software', { mode: 'generate', palettePath }) : null
   await runExportJob(
     args,
     duration,
@@ -868,7 +895,9 @@ export async function startExport(
     isAudioFormat(exportOptions.format) || !mediaInfo.hasVideo ? 'audio' : 'video',
     exportOptions.format,
     {
-      fallbackArgs,
+      acceleration: exportOptions.acceleration,
+      encodeOnlyArgs: args.includes('-hwaccel') ? compile(h264Encoder, 'software') : undefined,
+      fallbackArgs: h264Encoder !== 'software' ? compile('software') : undefined,
       ...(paletteArgs && palettePath
         ? {
           prepass: { args: paletteArgs, duration, outputPath: palettePath, progressWeight: 35 },
@@ -889,7 +918,8 @@ export async function startTimelineExport(
   win: BrowserWindow,
   transitions: TimelineTransition[] = [],
   audioFades: AudioFadeSegment[] = [],
-  subtitles: SubtitleCue[] = []
+  subtitles: SubtitleCue[] = [],
+  signal = exportCancellationSignal()
 ): Promise<void> {
   const resolution = RESOLUTION_MAP[exportOptions.resolution]
   const encoding = resolveExportEncodingOptions(exportOptions)
@@ -906,7 +936,7 @@ export async function startTimelineExport(
     throw new Error(audioOnlyFormat ? '导出范围内没有音频内容' : '导出范围内没有视频内容')
   }
   const outputSize = resolveOutputSize(videoClips, resolution, exportOptions.projectSettings)
-  const h264Encoder = !audioOnlyFormat && isH264Format(exportOptions.format)
+  const h264Encoder = exportOptions.acceleration !== 'software' && !audioOnlyFormat && isH264Format(exportOptions.format)
     ? await detectPreferredH264Encoder()
     : 'software'
 
@@ -920,59 +950,33 @@ export async function startTimelineExport(
     : undefined
 
   const compile = (
-    output: string,
     encoder: H264EncoderKind,
+    decodePolicy = exportOptions.acceleration,
     palette?: { mode: 'use' | 'generate'; palettePath: string }
   ): string[] => buildTimelineFFmpegArgs(
-    sliced.clips, sliced.operationsByClip, output, outputSize, timelineDuration,
-    sliced.transitions, sliced.audioFades, encoding, exportOptions.format,
-    exportOptions.gifLoop, exportOptions.projectSettings, palette, encoder, !!workingDirectory
+    sliced.clips, sliced.operationsByClip, palette?.mode === 'generate' ? palette.palettePath : exportOptions.outputPath,
+    outputSize, timelineDuration, sliced.transitions, sliced.audioFades, encoding, exportOptions.format,
+    exportOptions.gifLoop, exportOptions.projectSettings, palette, encoder, !!workingDirectory, decodePolicy
   )
-  let materialized: Awaited<ReturnType<typeof materializeFilterGraph>> | undefined
-  let materializedPalette: Awaited<ReturnType<typeof materializeFilterGraph>> | null = null
-  let materializedFallback: Awaited<ReturnType<typeof materializeFilterGraph>> | null = null
   try {
     if (workingDirectory && outputSize) {
       await fs.writeFile(path.join(workingDirectory, 'captions.ass'), buildSubtitleScript(cues, outputSize), 'utf8')
     }
-    const compiledArgs = compile(exportOptions.outputPath, h264Encoder, palettePath ? { mode: 'use', palettePath } : undefined)
-    const compiledPaletteArgs = palettePath ? compile(palettePath, 'software', { mode: 'generate', palettePath }) : null
-    const compiledFallbackArgs = h264Encoder === 'software' ? null : compile(exportOptions.outputPath, 'software')
-    materialized = await materializeFilterGraph(compiledArgs)
-    materializedPalette = compiledPaletteArgs
-      ? await materializeFilterGraph(compiledPaletteArgs)
-      : null
-    materializedFallback = compiledFallbackArgs
-      ? await materializeFilterGraph(compiledFallbackArgs)
-      : null
-    await runExportJob(
-      materialized.args,
-      timelineDuration,
-      exportOptions.outputPath,
-      win,
-      audioOnlyFormat ? 'audio' : 'video',
-      exportOptions.format,
-      {
+    if (signal.aborted) return
+    const args = compile(h264Encoder, exportOptions.acceleration, palettePath ? { mode: 'use', palettePath } : undefined)
+    await runExportJob(args, timelineDuration, exportOptions.outputPath, win, audioOnlyFormat ? 'audio' : 'video',
+      exportOptions.format, {
         workingDirectory,
-        fallbackArgs: materializedFallback?.args,
-        ...(materializedPalette && palettePath
-          ? {
-            prepass: {
-              args: materializedPalette.args,
-              duration: timelineDuration,
-              outputPath: palettePath,
-              progressWeight: 35
-            },
-            cleanupPaths: [palettePath]
-          }
-          : {})
-      }
-    )
+        acceleration: exportOptions.acceleration,
+        encodeOnlyArgs: args.includes('-hwaccel') ? compile(h264Encoder, 'software') : undefined,
+        fallbackArgs: h264Encoder !== 'software' ? compile('software') : undefined,
+        ...(palettePath ? { prepass: {
+          args: compile('software', 'software', { mode: 'generate', palettePath }),
+          duration: timelineDuration, outputPath: palettePath, progressWeight: 35
+        } } : {})
+      })
   } finally {
     if (workingDirectory) await fs.rm(workingDirectory, { recursive: true, force: true }).catch(() => {})
-    if (materialized?.scriptPath) await fs.unlink(materialized.scriptPath).catch(() => {})
-    if (materializedPalette?.scriptPath) await fs.unlink(materializedPalette.scriptPath).catch(() => {})
-    if (materializedFallback?.scriptPath) await fs.unlink(materializedFallback.scriptPath).catch(() => {})
     if (palettePath) await fs.unlink(palettePath).catch(() => {})
   }
 }
@@ -996,6 +1000,8 @@ export async function materializeFilterGraph(
  * Cancel a running export
  */
 export async function cancelExport(): Promise<void> {
+  cancellation.abort()
+  cancellation = new AbortController()
   const process = currentExportProcess
   const settled = currentExportSettled
   if (!process && !settled) return
@@ -1026,7 +1032,8 @@ export function buildTimelineFFmpegArgs(
   projectSettings?: ProjectSettings,
   gifPalettePass?: { mode: 'generate' | 'use'; palettePath: string },
   h264Encoder: H264EncoderKind = 'software',
-  burnSubtitles = false
+  burnSubtitles = false,
+  decodePolicy: ExportAcceleration = 'auto'
 ): string[] {
   const args: string[] = ['-y']
   const audioOnlyFormat = isAudioFormat(format)
@@ -1054,6 +1061,19 @@ export function buildTimelineFFmpegArgs(
     audioOnlyFormat,
     projectSettings
   )
+  const videoInputs = clips.filter((clip) => clip.track === 'video' && clip.mediaInfo.hasVideo)
+  const decodeArgs = getHardwareDecodeInputArgs(h264Encoder)
+  const canDecode = decodeArgs.length > 0 && decodePolicy !== 'software' && isH264Format(format) &&
+    videoInputs.length > 0 && videoInputs.every((clip) => canDecodeH264Frames(clip.mediaInfo))
+  const singleVideo = videoInputs.length === 1 ? videoInputs[0] : undefined
+  // Keep trim, PTS, FPS and all sound processing. Only bypass pixel operations
+  // that are identities for this particular source, canvas and timeline.
+  const directFrames = Boolean(canDecode && sequentialVideoFastPath && !burnSubtitles && singleVideo &&
+    singleVideo.mediaInfo.sampleAspectRatio === '1:1' && singleVideo.mediaInfo.isVariableFrameRate === false &&
+    singleVideo.mediaInfo.width === outputSize?.w && singleVideo.mediaInfo.height === outputSize?.h &&
+    singleVideo.mediaInfo.width % 2 === 0 && singleVideo.mediaInfo.height % 2 === 0 &&
+    getClipTimelineRange(singleVideo, operationsByClip).speedRate === 1)
+  const downloadFrames = canDecode && !directFrames && decodePolicy === 'prefer-hardware-decode'
   const filterParts: string[] = []
   const videoSourceByClip = new Map<string, string>()
   const audioSourceByClip = new Map<string, string>()
@@ -1089,19 +1109,25 @@ export function buildTimelineFFmpegArgs(
     inputWindows.forEach((window) => {
       const inputIndex = inputCount
       inputCount += 1
-      if (window.seekStart > 0.000_001) args.push('-ss', window.seekStart.toFixed(6))
-      args.push('-t', Math.max(0.001, window.seekEnd - window.seekStart).toFixed(6), '-i', window.filePath)
-      window.clips.forEach((clip) => inputSeekStartByClip.set(clip.id, window.seekStart))
       const videoConsumers = window.clips.filter((clip) =>
         clip.track === 'video' && clip.mediaInfo.hasVideo && !audioOnlyFormat
       )
+      if (videoConsumers.length && (directFrames || downloadFrames)) args.push(...decodeArgs)
+      if (window.seekStart > 0.000_001) args.push('-ss', window.seekStart.toFixed(6))
+      args.push('-t', Math.max(0.001, window.seekEnd - window.seekStart).toFixed(6), '-i', window.filePath)
+      window.clips.forEach((clip) => inputSeekStartByClip.set(clip.id, window.seekStart))
+      let videoSource = `${inputIndex}:v`
+      if (downloadFrames && videoConsumers.length) {
+        videoSource = `decoded${inputIndex}`
+        filterParts.push(`[${inputIndex}:v]hwdownload,format=nv12[${videoSource}]`)
+      }
       const audioConsumers = window.clips.filter((clip) => effectiveAudioIds.has(clip.id))
       if (videoConsumers.length > 1) {
         const labels = videoConsumers.map((_, index) => `srcv${inputIndex}_${index}`)
-        filterParts.push(`[${inputIndex}:v]split=${labels.length}${labels.map((label) => `[${label}]`).join('')}`)
+        filterParts.push(`[${videoSource}]split=${labels.length}${labels.map((label) => `[${label}]`).join('')}`)
         videoConsumers.forEach((clip, index) => videoSourceByClip.set(clip.id, labels[index]))
       } else if (videoConsumers.length === 1) {
-        videoSourceByClip.set(videoConsumers[0].id, `${inputIndex}:v`)
+        videoSourceByClip.set(videoConsumers[0].id, videoSource)
       }
       if (audioConsumers.length > 1) {
         const labels = audioConsumers.map((_, index) => `srca${inputIndex}_${index}`)
@@ -1162,7 +1188,10 @@ export function buildTimelineFFmpegArgs(
       if (sequentialVideoFastPath || speedRate > 1.0001) {
         vFilters.push(`fps=${animatedFps}`)
       }
-      if (outputSize) {
+      if (directFrames) {
+        // Require hardware surfaces even if an input decoder silently selects software.
+        vFilters.push('setsar=1', `format=${H264_FRAME_FORMAT[h264Encoder]}`)
+      } else if (outputSize) {
         vFilters.push(...(
           sequentialVideoFastPath
             ? buildSequenceScaleFilters(
@@ -1336,7 +1365,7 @@ export function buildTimelineFFmpegArgs(
   } else if (webpFormat && videoOutLabel) {
     filterParts.push(`[${videoOutLabel}]fps=${animatedFps}[webpout]`)
     videoOutLabel = 'webpout'
-  } else if (videoOutLabel) {
+  } else if (videoOutLabel && !directFrames) {
     filterParts.push(`[${videoOutLabel}]fps=${frameRate},format=yuv420p[vfinal]`)
     videoOutLabel = 'vfinal'
   }
@@ -1396,7 +1425,7 @@ export function buildTimelineFFmpegArgs(
         args.push('-b:v', '0', '-crf', String(encoding.vp9Crf))
       }
     } else {
-      args.push(...getH264EncoderArgs(h264Encoder, encoding))
+      args.push(...getH264EncoderArgs(h264Encoder, encoding, directFrames))
     }
   } else {
     args.push('-vn')
@@ -1430,7 +1459,7 @@ export function formatExportError(
   error: unknown,
   format?: ExportOptions['format']
 ): string {
-  if (!(error instanceof Error)) return 'Unknown export error'
+  if (!(error instanceof Error)) return '未知导出错误'
   const message = error.message || ''
   if (/Unknown encoder|Encoder .* not found/i.test(message)) {
     return `当前 FFmpeg 缺少所需编码器，导出失败。${message}`

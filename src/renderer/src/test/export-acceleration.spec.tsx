@@ -1,0 +1,62 @@
+import React from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import ExportDialog from '../components/Export/ExportDialog'
+import { PreferencesProvider } from '../contexts/preferences'
+import { useProjectStore } from '../stores/project-store'
+import type { ExportProgress } from '../../../shared/types'
+
+let progress: (value: ExportProgress) => void
+let finish: (value: { success: boolean }) => void
+const api = {
+  setLanguage: vi.fn(async () => {}),
+  showSaveDialog: vi.fn(async () => '/result.mp4'),
+  startExport: vi.fn(() => new Promise<{ success: boolean }>((resolve) => { finish = resolve })),
+  onExportProgress: (callback: typeof progress) => { progress = callback; return () => {} },
+  onExportError: () => () => {}, onExportComplete: () => () => {}
+}
+beforeEach(() => {
+  window.localStorage.clear()
+  Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: vi.fn() })
+  Object.defineProperty(window, 'api', { value: api, configurable: true })
+  useProjectStore.getState().reset()
+  useProjectStore.setState({ mediaInfo: { filePath: '/source.mp4', duration: 3, width: 640, height: 360,
+    fps: 30, videoCodec: 'h264', audioCodec: '', sampleRate: 0, fileSize: 1, hasVideo: true, hasAudio: false },
+    timelineDuration: 3 })
+})
+afterEach(() => { cleanup(); window.localStorage.clear(); useProjectStore.getState().reset(); vi.clearAllMocks() })
+
+it('passes the filter decode choice to the job and updates the visible encoder on a runtime fallback', async () => {
+  render(<PreferencesProvider><ExportDialog open onClose={() => {}} /></PreferencesProvider>)
+  fireEvent.change(screen.getByRole('combobox', { name: '视频硬件加速' }), { target: { value: 'prefer-hardware-decode' } })
+  fireEvent.click(screen.getByRole('button', { name: '开始导出' }))
+  await waitFor(() => expect(api.startExport).toHaveBeenCalledWith(expect.objectContaining({
+    exportOptions: expect.objectContaining({ acceleration: 'prefer-hardware-decode' })
+  })))
+  const state = { percent: 0, currentTime: 0, speed: '', eta: '' }
+  act(() => progress({ ...state, starting: true, pipeline: { decoder: 'cuda', pixelFilters: true, encoder: 'h264_nvenc' } }))
+  expect(screen.getByText('h264_nvenc')).toBeInTheDocument()
+  expect(screen.getByText(/视频解码.*CUDA.*画面滤镜.*CPU/)).toBeInTheDocument()
+  act(() => progress({ ...state, pipeline: { decoder: 'software', encoder: 'libx264', pixelFilters: true, reason: 'encoder-retry' } }))
+  expect(screen.getByText('libx264')).toBeInTheDocument()
+  expect(screen.getByText(/已回退到软件编码/)).toBeInTheDocument()
+  expect(screen.queryByText('h264_nvenc')).toBeNull()
+  await act(async () => { finish({ success: true }) })
+})
+
+it('localizes custom presets, restores English, and only offers the GPU control for H.264', () => {
+  const mount = () => render(<PreferencesProvider><ExportDialog open onClose={() => {}} /></PreferencesProvider>)
+  const first = mount()
+  fireEvent.click(screen.getByRole('radio', { name: /手动设置当前格式/ }))
+  expect(screen.getByRole('combobox', { name: /H.264 编码速度预设/ })).toHaveValue('medium')
+  expect(screen.getByRole('option', { name: '较快' })).toHaveValue('faster')
+  fireEvent.click(screen.getByRole('radio', { name: /WEBM/ }))
+  expect(screen.queryByText('视频硬件加速')).toBeNull()
+  expect(screen.getByText('VP9 编码速度等级')).toBeInTheDocument()
+  first.unmount()
+  window.localStorage.setItem('zclip.ui.preferences.v1', JSON.stringify({ language: 'en' }))
+  mount()
+  expect(screen.getByRole('combobox', { name: 'Video acceleration' })).toHaveValue('auto')
+  fireEvent.click(screen.getByRole('radio', { name: /Set supported quality parameters/ }))
+  expect(screen.getByRole('option', { name: 'faster' })).toBeInTheDocument()
+})

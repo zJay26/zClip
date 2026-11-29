@@ -1,3 +1,4 @@
+import { nativeText } from '../application-menu'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
 import { IPC_CHANNELS } from '../../shared/types'
@@ -31,6 +32,7 @@ export async function registerUpdateHandlers(requestInstall: () => boolean): Pro
   ipcMain.handle(IPC_CHANNELS.UPDATE_SELECT_DIRECTORY, async (event) => {
     assertTrustedIpcEvent(event)
     const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender)!, {
+      title: nativeText('选择更新下载目录', 'Choose update directory'), buttonLabel: nativeText('选择文件夹', 'Select folder'),
       defaultPath: updater.getState().settings.downloadDirectory,
       properties: ['openDirectory', 'createDirectory']
     })

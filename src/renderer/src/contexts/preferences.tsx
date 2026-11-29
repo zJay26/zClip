@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState } from 'react'
 
+import type { AppLanguage } from '../../../shared/types'
+
 export type AppTheme = 'dark' | 'light'
-export type AppLanguage = 'zh-CN' | 'en'
 
 interface StoredPreferences {
   theme: AppTheme
@@ -64,6 +65,10 @@ export const PreferencesProvider: React.FC<React.PropsWithChildren> = ({ childre
       // Preference persistence is best-effort; the controls should still work.
     }
   }, [preferences])
+
+  useLayoutEffect(() => {
+    void window.api?.setLanguage?.(preferences.language).catch((error) => console.warn('Menu language update failed:', error))
+  }, [preferences.language])
 
   const toggleTheme = useCallback(() => {
     setPreferences((current) => ({

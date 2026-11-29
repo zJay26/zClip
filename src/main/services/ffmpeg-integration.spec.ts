@@ -7,17 +7,18 @@ import path from 'path'
 import type { BrowserWindow } from 'electron'
 import type {
   ExportFormat,
+  ExportPipeline,
   MediaInfo,
   MediaOperation,
   QualityPreset,
   TimelineClip,
   TransitionEffectType
 } from '../../shared/types'
-import { buildFFmpegArgs } from './media-engine'
+import { buildFFmpegArgs, getMediaInfo } from './media-engine'
 import { resolveExportEncodingOptions } from './export-quality'
-import { buildTimelineFFmpegArgs, runExportJob, startTimelineExport } from './export-service'
+import { buildTimelineFFmpegArgs, runExportJob, startExport, startTimelineExport } from './export-service'
 import { ffmpegPath, ffprobePath } from './ffmpeg'
-import { detectPreferredH264Encoder } from './hardware-encoder'
+import { detectPreferredH264Encoder, getH264EncoderArgs } from './hardware-encoder'
 import { IPC_CHANNELS } from '../../shared/types'
 
 let directory = ''
@@ -78,78 +79,80 @@ describe('bundled FFmpeg', () => {
     expect((await stat(output)).size).toBeGreaterThan(0)
   })
 
-  it('uses a runtime-probed H.264 hardware encoder when one can really open', async () => {
+  it('exercises both application routes with a real hardware candidate and identifies any driver fallback', async (context) => {
     const encoder = await detectPreferredH264Encoder()
     if (encoder === 'software') {
-      expect(encoder).toBe('software')
+      context.skip('No usable hardware encoder on this host')
       return
     }
     directory = await mkdtemp(path.join(os.tmpdir(), 'zclip-hardware-'))
     const source = path.join(directory, 'source.mp4')
-    const output = path.join(directory, `hardware-${encoder}.mp4`)
-    const generated = spawnSync(ffmpegPath, [
-      '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=0.5',
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', source
-    ], { encoding: 'utf8', windowsHide: true, timeout: 20_000 })
+    const generated = spawnSync(ffmpegPath, ['-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=0.5',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', source],
+    { encoding: 'utf8', windowsHide: true, timeout: 20_000 })
     expect(generated.status, generated.stderr).toBe(0)
-    const mediaInfo: MediaInfo = {
-      duration: 0.5,
-      width: 640,
-      height: 360,
-      fps: 30,
-      videoCodec: 'h264',
-      audioCodec: '',
-      sampleRate: 0,
-      fileSize: (await stat(source)).size,
-      filePath: source,
-      hasVideo: true,
-      hasAudio: false
+    const mediaInfo = await getMediaInfo(source)
+    const clip: TimelineClip = { id: 'v', groupId: 'v', filePath: source, startTime: 0, duration: 0.5,
+      track: 'video', trackIndex: 0, mediaInfo }
+    for (const route of ['single', 'timeline']) {
+      const outputPath = path.join(directory, route + '.mp4')
+      const options = { format: 'mp4', quality: 'medium', resolution: 'original', outputPath } as const
+      const attempts: ExportPipeline[] = []
+      const completed: ExportPipeline[] = []
+      const win = { isDestroyed: () => false, webContents: {
+        send: (channel: string, detail: { starting?: boolean; pipeline?: ExportPipeline }, final?: ExportPipeline) => {
+          if (channel === IPC_CHANNELS.EXPORT_PROGRESS && detail.starting && detail.pipeline) attempts.push(detail.pipeline)
+          if (channel === IPC_CHANNELS.EXPORT_COMPLETE && final) completed.push(final)
+        }
+      } } as unknown as BrowserWindow
+      if (route === 'single') await startExport(mediaInfo, [], options, win)
+      else await startTimelineExport([clip], {}, options, win)
+      expect(attempts[0].encoder).toBe('h264_' + encoder)
+      expect(completed).toEqual(attempts.slice(-1))
+      if (completed[0].encoder === 'libx264') expect(completed[0].reason).toBe('encoder-retry')
+      expect(await getMediaInfo(outputPath)).toMatchObject({ width: 640, height: 360, videoCodec: 'h264', fps: 30 })
     }
-    const args = buildFFmpegArgs(source, output, [
-      { id: 'default-speed', type: 'speed', enabled: true, params: { rate: 1 } }
-    ], mediaInfo, {
-      ...resolveExportEncodingOptions({
-        format: 'mp4', quality: 'medium', resolution: 'original', outputPath: output
-      }),
-      format: 'mp4',
-      h264Encoder: encoder
-    })
-    expect(args).toContain('-hwaccel')
-    expect(args.join(' ')).not.toContain('setpts=PTS/1')
-    const rendered = spawnSync(ffmpegPath, args, {
-      encoding: 'utf8', windowsHide: true, timeout: 20_000
-    })
-    expect(rendered.status, `${encoder}: ${rendered.stderr}`).toBe(0)
-    expect((await stat(output)).size).toBeGreaterThan(0)
+  }, 60_000)
 
-    const timelineOutput = path.join(directory, `hardware-timeline-${encoder}.mp4`)
-    const timelineClip: TimelineClip = {
-      id: 'hardware', groupId: 'hardware', filePath: source, startTime: 0, duration: 0.5,
-      track: 'video', trackIndex: 0, mediaInfo
+  it('retains the same picture and audio timing when identity pixel filters are elided', async () => {
+    // On CPU-only CI, execute the two real filter graphs with the same software codec.
+    // This compares frames and audio samples, independently of driver/encoder testing.
+    directory = await mkdtemp(path.join(os.tmpdir(), 'zclip-timing-'))
+    const input = path.join(directory, 'pattern.mp4')
+    const exec = (args: string[]): string => {
+      const result = spawnSync(ffmpegPath, ['-loglevel', 'error', ...args], { windowsHide: true, encoding: 'utf8', timeout: 20_000 })
+      expect(result.status, result.stderr).toBe(0)
+      return result.stdout
     }
-    const timelineArgs = buildTimelineFFmpegArgs(
-      [timelineClip],
-      { hardware: [] },
-      timelineOutput,
-      { w: 640, h: 360 },
-      0.5,
-      [],
-      [],
-      resolveExportEncodingOptions({
-        format: 'mp4', quality: 'medium', resolution: 'original', outputPath: timelineOutput
-      }),
-      'mp4',
-      undefined,
-      { canvas: { preset: 'source', width: 640, height: 360, backgroundColor: '#000000' }, frameRate: 30 },
-      undefined,
-      encoder
-    )
-    const renderedTimeline = spawnSync(ffmpegPath, timelineArgs, {
-      encoding: 'utf8', windowsHide: true, timeout: 20_000
-    })
-    expect(renderedTimeline.status, `${encoder} timeline: ${renderedTimeline.stderr}`).toBe(0)
-    expect((await stat(timelineOutput)).size).toBeGreaterThan(0)
-  }, 30_000)
+    exec(['-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=2', '-f', 'lavfi', '-i', 'sine=duration=2',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', input])
+    const clip: TimelineClip = { id: 'one', groupId: 'one', filePath: input, track: 'video', trackIndex: 0,
+      startTime: 0, duration: 2, trimBoundStart: 0.267, trimBoundEnd: 1.767,
+      mediaInfo: { filePath: input, width: 320, height: 180, duration: 2, fps: 30, videoCodec: 'h264',
+        pixelFormat: 'yuv420p', sampleAspectRatio: '1:1', isVariableFrameRate: false, rotation: 0,
+        hasVideo: true, hasAudio: true, audioCodec: 'aac', sampleRate: 44100, fileSize: 1 } }
+    const hashes = []
+    for (const encoder of ['software', 'nvenc'] as const) {
+      const output = path.join(directory, encoder + '.mp4')
+      const encoding = resolveExportEncodingOptions({ format: 'mp4', quality: 'medium', resolution: 'original', outputPath: output })
+      const args = buildTimelineFFmpegArgs([clip], {}, output, { w: 320, h: 180 }, 1.5, [], [], encoding,
+        'mp4', undefined, { canvas: { preset: 'source', width: 320, height: 180, backgroundColor: '#000000' },
+          frameRate: 24 }, undefined, encoder)
+      if (encoder === 'nvenc') {
+        expect(args).toContain('-hwaccel')
+        args.splice(args.indexOf('-hwaccel'), 4)
+        const graph = args.indexOf('-filter_complex') + 1
+        expect(args[graph]).toContain('format=cuda')
+        args[graph] = args[graph].replace('format=cuda', 'format=yuv420p')
+        args.splice(args.indexOf('-c:v'), getH264EncoderArgs(encoder, encoding, true).length,
+          ...getH264EncoderArgs('software', encoding))
+      }
+      exec(args)
+      hashes.push(exec(['-i', output, '-map', '0:v:0', '-map', '0:a:0', '-f', 'framemd5', '-']))
+    }
+    expect(hashes[0]).toContain('#media_type 1: audio')
+    expect(hashes[1]).toBe(hashes[0])
+  })
 
   it('retries the same export with software arguments after an encoder failure', async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), 'zclip-encoder-fallback-'))

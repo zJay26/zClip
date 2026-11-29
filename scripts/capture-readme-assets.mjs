@@ -230,7 +230,7 @@ async function main() {
 
     await cdp.evaluate(`document.querySelector('[aria-label="切换为浅色模式"]')?.click()`)
     await cdp.waitFor(`document.documentElement.dataset.theme === 'light'`)
-    await cdp.evaluate(`document.querySelector('[aria-label="Switch to English"]')?.click()`)
+    await cdp.evaluate(`document.querySelector('[aria-label="切换为英语"]')?.click()`)
     await cdp.waitFor(`document.documentElement.lang === 'en'`)
     await cdp.evaluate(`document.querySelector('[aria-label="Close dialog"]')?.click()`)
     await cdp.waitFor(`!document.querySelector('[role="dialog"]')`)

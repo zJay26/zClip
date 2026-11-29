@@ -10,6 +10,7 @@ import type {
   SpeedParams,
   VolumeParams,
   PitchParams,
+  ExportAcceleration,
   ExportFormat,
   GifLoopMode
 } from '../../shared/types'
@@ -26,6 +27,8 @@ import fs from 'fs/promises'
 import path from 'path'
 import { isMediaInfo } from '../../shared/project-validation'
 import {
+  H264_FRAME_FORMAT,
+  canDecodeH264Frames,
   getHardwareDecodeInputArgs,
   getH264EncoderArgs,
   getVp9ParallelArgs,
@@ -101,6 +104,7 @@ export function buildFFmpegArgs(
     gifLoop?: GifLoopMode
     gifPalettePass?: { mode: 'generate' | 'use'; palettePath: string }
     h264Encoder?: H264EncoderKind
+    decodePolicy?: ExportAcceleration
   }
 ): string[] {
   const enabledOps = operations.filter((op) => op.enabled)
@@ -120,18 +124,12 @@ export function buildFFmpegArgs(
   const args: string[] = ['-y'] // overwrite output
 
   // --- Input with optional seek ---
-  const canUseDirectHardwareFrames =
-    !audioOnlyFormat &&
-    !animatedImageFormat &&
-    ['mp4', 'mov', 'mkv'].includes(options.format) &&
-    mediaInfo.hasVideo &&
-    mediaInfo.videoCodec.toLowerCase() === 'h264' &&
-    !hasSpeedAdjustment &&
-    !options.resolution &&
-    h264Encoder !== 'software'
-  if (canUseDirectHardwareFrames) {
-    args.push(...getHardwareDecodeInputArgs(h264Encoder))
-  }
+  const decodeArgs = getHardwareDecodeInputArgs(h264Encoder)
+  const canDecode = decodeArgs.length > 0 && options.decodePolicy !== 'software' &&
+    ['mp4', 'mov', 'mkv'].includes(options.format) && canDecodeH264Frames(mediaInfo)
+  const canUseDirectHardwareFrames = canDecode && !hasSpeedAdjustment && !options.resolution
+  const downloadFrames = canDecode && !canUseDirectHardwareFrames && options.decodePolicy === 'prefer-hardware-decode'
+  if (canUseDirectHardwareFrames || downloadFrames) args.push(...decodeArgs)
   if (trim) {
     const { startTime, endTime } = trim.params as TrimParams
     const duration = endTime - startTime
@@ -144,6 +142,8 @@ export function buildFFmpegArgs(
 
   // --- Build video filter chain ---
   const vFilters: string[] = []
+  if (canUseDirectHardwareFrames) vFilters.push(`format=${H264_FRAME_FORMAT[h264Encoder]}`)
+  if (downloadFrames) vFilters.push('hwdownload', 'format=nv12')
 
   if (hasSpeedAdjustment) {
     const rate = speedRate

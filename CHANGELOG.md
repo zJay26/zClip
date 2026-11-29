@@ -4,6 +4,11 @@ All notable changes to zClip are documented in this file.
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-11-30
+
+- Native menus, file pickers and export presets follow the interface language.
+- H.264 exports show the active encoder and fallback status. Eligible single clips can use hardware decoding and encoding. Filtered timelines can opt into hardware decoding while keeping CPU compositing.
+
 ## [2.9.0] - 2026-11-28
 
 - Add offline manual subtitle editing, timed previews and caption burn-in for timeline, selection and range exports. Existing schema v1 projects remain compatible.

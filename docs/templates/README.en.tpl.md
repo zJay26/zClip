@@ -85,8 +85,8 @@ Projects can be saved as `.zclip` files and reopened by double-clicking. Autosav
 
 ### What is new in {{TAG}}
 
-- Add multiline captions at the playhead in the Subtitles tab. Edit their text and timing, then play or scrub the timeline to preview.
-- Save captions in the project and undo or redo edits. Video and animated image exports burn in captions and trim their times to the exported range.
+- Native menus, file pickers and export presets follow the interface language.
+- H.264 exports show the active encoder and fallback status. Eligible single clips can use hardware decoding and encoding. Filtered timelines can opt into hardware decoding while keeping CPU compositing.
 
 ### Updating zClip
 

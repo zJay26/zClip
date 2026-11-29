@@ -3,6 +3,8 @@
 // 主进程 & 渲染进程共用
 // ============================================================
 
+export type AppLanguage = 'zh-CN' | 'en'
+
 /** 支持的媒体操作类型 */
 export type OperationType = 'trim' | 'speed' | 'volume' | 'pitch' | 'transform' | 'fade'
 
@@ -232,7 +234,17 @@ export interface ExportRange {
   endTime: number
 }
 
+export type ExportAcceleration = 'auto' | 'prefer-hardware-decode' | 'software'
+
+export interface ExportPipeline {
+  encoder: string
+  decoder: 'cuda' | 'qsv' | 'd3d11va' | 'software' | 'none'
+  pixelFilters: boolean
+  reason?: 'unavailable' | 'software-requested' | 'decode-retry' | 'encoder-retry'
+}
+
 export interface ExportOptions {
+  acceleration?: ExportAcceleration
   format: ExportFormat
   resolution: ResolutionPreset
   quality: QualityPreset
@@ -276,6 +288,8 @@ export interface RecentProject {
 }
 
 export interface ExportProgress {
+  pipeline?: ExportPipeline
+  starting?: boolean
   percent: number      // 0–100
   currentTime: number  // seconds processed
   speed: string        // e.g. "1.5x"
@@ -303,6 +317,7 @@ export const IPC_CHANNELS = {
   APP_CLOSE_REQUEST: 'app:close-request',
   APP_CLOSE_RESPONSE: 'app:close-response',
   RENDERER_READY: 'app:renderer-ready',
+  SET_LANGUAGE: 'app:set-language',
   UPDATE_GET_STATE: 'update:get-state',
   UPDATE_STATE: 'update:state',
   UPDATE_SET_AUTO_CHECK: 'update:set-auto-check',

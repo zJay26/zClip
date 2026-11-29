@@ -2,6 +2,7 @@
 // IPC Handlers — 导出相关
 // ============================================================
 
+import { nativeText } from '../application-menu'
 import { ipcMain, dialog, BrowserWindow } from 'electron'
 import path from 'path'
 import fs from 'fs/promises'
@@ -15,7 +16,7 @@ import type {
   TimelineClip,
   TimelineTransition
 } from '../../shared/types'
-import { startExport, startTimelineExport, cancelExport } from '../services/export-service'
+import { exportCancellationSignal, startExport, startTimelineExport, cancelExport } from '../services/export-service'
 import { assertNonEmptyString, assertPlainObject, assertTrustedIpcEvent } from '../security/ipc-security'
 import {
   isAudioFadeSegment,
@@ -50,6 +51,9 @@ function finite(value: unknown, min: number, max: number): value is number {
 function validateExportOptions(options: ExportOptions): void {
   if (!EXPORT_FORMATS.has(options.format) || !RESOLUTIONS.has(options.resolution) || !QUALITIES.has(options.quality)) {
     throw new Error('导出参数无效')
+  }
+  if (options.acceleration !== undefined && !['auto', 'prefer-hardware-decode', 'software'].includes(options.acceleration)) {
+    throw new Error('导出加速模式无效')
   }
   const expectedExtension = FORMAT_EXTENSIONS[options.format]
   if (path.extname(options.outputPath).toLowerCase() !== expectedExtension) {
@@ -135,11 +139,12 @@ export function registerExportHandlers(): void {
     if (!win) return null
 
     const result = await dialog.showSaveDialog(win, {
+      title: nativeText('导出文件', 'Export file'), buttonLabel: nativeText('保存', 'Save'),
       defaultPath: defaultName,
       filters: [
-        { name: '视频文件', extensions: ['mp4', 'mov', 'mkv', 'webm', 'gif', 'webp'] },
-        { name: '音频文件', extensions: ['mp3', 'wav', 'flac', 'aac', 'opus'] },
-        { name: '所有文件', extensions: ['*'] }
+        { name: nativeText('视频文件', 'Video files'), extensions: ['mp4', 'mov', 'mkv', 'webm', 'gif', 'webp'] },
+        { name: nativeText('音频文件', 'Audio files'), extensions: ['mp3', 'wav', 'flac', 'aac', 'opus'] },
+        { name: nativeText('所有文件', 'All files'), extensions: ['*'] }
       ]
     })
 
@@ -165,7 +170,8 @@ export function registerExportHandlers(): void {
       }
     ) => {
       const win = BrowserWindow.fromWebContents(event.sender)
-      if (!win) return { success: false, error: 'No window found' }
+      if (!win) return { success: false, error: '未找到导出窗口' }
+      const signal = exportCancellationSignal()
 
       try {
         assertTrustedIpcEvent(event)
@@ -219,22 +225,22 @@ export function registerExportHandlers(): void {
             win,
             safeTransitions,
             payload.audioFades || [],
-            payload.subtitles || []
+            payload.subtitles || [], signal
           )
         } else if (payload.mediaInfo && isMediaInfo(payload.mediaInfo) && payload.operations) {
           await authorizeExportSources([payload.mediaInfo.filePath], payload.exportOptions.outputPath)
           if (!consumeFileCapability('export-write', payload.exportOptions.outputPath)) {
             throw new Error('导出路径授权已使用，请重新选择保存位置')
           }
-          await startExport(payload.mediaInfo, payload.operations, payload.exportOptions, win)
+          await startExport(payload.mediaInfo, payload.operations, payload.exportOptions, win, signal, payload.subtitles)
         } else {
-          throw new Error('No export source found')
+          throw new Error('未找到可导出的素材')
         }
         return { success: true }
       } catch (error) {
         return {
           success: false,
-          error: error instanceof Error ? error.message : 'Export failed'
+          error: error instanceof Error ? error.message : '导出失败'
         }
       }
     }

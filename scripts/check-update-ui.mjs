@@ -19,7 +19,7 @@ export async function checkUpdateUi(cdp, profileDir, screenshotPath) {
   await cdp.capture(screenshotPath.replace(/\.png$/i, '-updates-dark.png'))
   await cdp.evaluate(`document.querySelector('[role="dialog"] button[aria-label="关闭弹窗"]').click()`)
   await cdp.waitFor(`!document.querySelector('[role="dialog"]')`)
-  await cdp.evaluate(`document.querySelector('button[aria-label="Switch to English"]').click()`)
+  await cdp.evaluate(`document.querySelector('button[aria-label="切换为英语"]').click()`)
   await cdp.evaluate(`document.querySelector('button[aria-label="Switch to light mode"]').click()`)
   await cdp.evaluate(`document.querySelector('button[aria-label="Software updates"]').click()`)
   await cdp.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Automatically check every 6 hours')`)
@@ -36,6 +36,6 @@ export async function checkUpdateUi(cdp, profileDir, screenshotPath) {
   await cdp.evaluate(`document.querySelector('[role="dialog"] button[aria-label="Close dialog"]').click()`)
   await cdp.waitFor(`!document.querySelector('[role="dialog"]')`)
   await cdp.evaluate(`document.querySelector('button[aria-label="Switch to dark mode"]').click()`)
-  await cdp.evaluate(`document.querySelector('button[aria-label="切换为中文"]').click()`)
+  await cdp.evaluate(`document.querySelector('button[aria-label="Switch to Chinese"]').click()`)
   console.log('Update UI QA: bilingual themes, six-hour defaults, persistent opt-out and unverified-install rejection passed')
 }

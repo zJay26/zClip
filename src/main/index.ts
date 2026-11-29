@@ -3,6 +3,7 @@ import { join, isAbsolute, normalize, extname } from 'path'
 import { existsSync, statSync } from 'fs'
 import { fileURLToPath } from 'url'
 import { is } from '@electron-toolkit/utils'
+import { installApplicationMenu, nativeText } from './application-menu'
 import { registerAllHandlers } from './ipc'
 import { IPC_CHANNELS } from '../shared/types'
 import {
@@ -267,9 +268,9 @@ function createWindow(): void {
     try {
       const result = await dialog.showMessageBox(mainWindow, {
         type: 'warning',
-        title: 'zClip 无响应',
-        message: '渲染界面暂时无响应。可以继续等待，或强制退出并在下次启动时尝试恢复自动保存。',
-        buttons: ['继续等待', '强制退出'],
+        title: nativeText('zClip 无响应', 'zClip is not responding'),
+        message: nativeText('渲染界面暂时无响应。可以继续等待，或强制退出并在下次启动时尝试恢复自动保存。', 'Wait for the editor to respond or force quit and recover your autosave next time.'),
+        buttons: [nativeText('继续等待', 'Wait'), nativeText('强制退出', 'Force quit')],
         defaultId: 0,
         cancelId: 0,
         noLink: true
@@ -338,6 +339,12 @@ function createWindow(): void {
 }
 
 app.whenReady().then(async () => {
+  installApplicationMenu('zh-CN')
+  ipcMain.handle(IPC_CHANNELS.SET_LANGUAGE, (event, language: unknown) => {
+    assertTrustedIpcEvent(event)
+    if (language !== 'zh-CN' && language !== 'en') throw new Error('不支持的界面语言')
+    installApplicationMenu(language)
+  })
   void enforceCachePolicies()
   protocol.handle('zclip-app', (request) =>
     createRendererAssetResponse(join(__dirname, '../renderer'), request)
