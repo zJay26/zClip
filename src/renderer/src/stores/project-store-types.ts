@@ -17,6 +17,7 @@ import type {
 } from '../../../shared/types'
 
 export interface ProjectSnapshot {
+  missingMediaPaths: string[]
   clips: TimelineClip[]
   operationsByClip: Record<string, MediaOperation[]>
   transitions: TimelineTransition[]
@@ -68,6 +69,8 @@ export interface ProjectStore {
   recentProjects: RecentProject[]
   autosaveReady: boolean
   missingMediaPaths: string[]
+  mediaCacheRevision: number
+  refreshMediaAfterCacheClear: () => void
 
   sourceFile: string | null
   mediaInfo: MediaInfo | null
@@ -89,8 +92,6 @@ export interface ProjectStore {
 
   openFiles: () => Promise<void>
   loadFiles: (filePaths: string[]) => Promise<void>
-  openFile: () => Promise<void>
-  loadFile: (filePath: string) => Promise<void>
   selectClip: (clipId: string, mode?: 'single' | 'toggle' | 'range') => void
   selectAllClips: () => void
   clearSelection: () => void
@@ -115,7 +116,6 @@ export interface ProjectStore {
   cutSelectedClips: () => void
   pasteCopiedClips: () => void
   mergeSelectedClips: () => Promise<void>
-  deleteClip: (clipId: string) => void
   deleteSelectedClips: (options?: { closeGap?: boolean }) => void
   removeTimelineGaps: () => void
   undo: () => void
@@ -124,11 +124,9 @@ export interface ProjectStore {
   commitHistoryTransaction: () => void
   setCurrentTime: (time: number) => void
   setPlaying: (playing: boolean) => void
-  setClipDuration: (clipId: string, duration: number) => void
   activateClip: (clipId: string) => void
   toggleGroupLink: (groupId: string) => void
 
-  updateOperation: (id: string, patch: Partial<MediaOperation>) => void
   setTrim: (params: Partial<TrimParams>) => void
   setSpeed: (rate: number, options?: HistoryEditOptions) => void
   setVolume: (percent: number, options?: HistoryEditOptions) => void
@@ -153,7 +151,6 @@ export interface ProjectStore {
   saveSubtitle: (cue: SubtitleCue) => boolean
   deleteSubtitle: (id: string) => void
   setProjectSettings: (settings: Partial<ProjectSettings>, options?: HistoryEditOptions) => void
-  toggleOperation: (type: string, enabled: boolean) => void
 
   setExporting: (exporting: boolean) => void
   setExportProgress: (progress: ExportProgress | null) => void
@@ -174,9 +171,7 @@ export interface ProjectStore {
   buildProjectData: () => ProjectData
   autosaveNow: () => Promise<void>
   clearAutosave: () => Promise<void>
-  markProjectDirty: () => void
 
-  getClipTrim: (clipId: string) => { trimStart: number; trimEnd: number }
   getAudioOperationsForSelection: () => MediaOperation[]
   getMergeSelectionState: () => {
     canMerge: boolean

@@ -13,6 +13,11 @@ export interface ClipTimelineRange {
   end: number
 }
 
+export function getClipOperations(clipId: string, operationsByClip?: Record<string, MediaOperation[]>): MediaOperation[] {
+  const operations = operationsByClip?.[clipId]
+  return Array.isArray(operations) ? operations : []
+}
+
 export function getTrimParams(
   duration: number,
   operations?: MediaOperation[]
@@ -54,7 +59,7 @@ export function getClipTimelineRange(
   clip: TimelineClip,
   operationsByClip?: Record<string, MediaOperation[]>
 ): ClipTimelineRange {
-  const ops = operationsByClip?.[clip.id] || []
+  const ops = getClipOperations(clip.id, operationsByClip)
   const { trimStart: rawTrimStart, trimEnd: rawTrimEnd } = getTrimParams(clip.duration, ops)
   const boundStart = Math.max(0, Math.min(clip.trimBoundStart ?? 0, clip.duration))
   const boundEnd = Math.max(boundStart, Math.min(clip.trimBoundEnd ?? clip.duration, clip.duration))
@@ -119,12 +124,12 @@ export function getTopmostVideoClipAtTime<T extends TimelineClip>(
   operationsByClip: Record<string, MediaOperation[]>,
   timelineTime: number
 ): T | null {
-  const candidates = clips.filter((clip) => {
-    if (clip.track !== 'video' || !clip.mediaInfo.hasVideo) return false
+  let top: T | null = null
+  for (const clip of clips) {
+    if (clip.track !== 'video' || !clip.mediaInfo.hasVideo) continue
     const range = getClipTimelineRange(clip, operationsByClip)
-    if (range.visibleDuration <= 0) return false
-    return timelineTime >= range.start && timelineTime < range.end
-  })
-  if (candidates.length === 0) return null
-  return candidates.sort((a, b) => compareVideoOverlayOrder(b, a))[0]
+    if (timelineTime >= range.start && timelineTime < range.end &&
+        (!top || compareVideoOverlayOrder(clip, top) > 0)) top = clip
+  }
+  return top
 }

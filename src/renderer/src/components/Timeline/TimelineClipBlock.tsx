@@ -71,11 +71,12 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
   groupClipCount
 }) => {
   const { t } = usePreferences()
-  const { selectClip, moveClip, trimClipEdge, toggleGroupLink } = useProjectStore(useShallow((state) => ({
+  const { selectClip, moveClip, trimClipEdge, toggleGroupLink, mediaCacheRevision } = useProjectStore(useShallow((state) => ({
     selectClip: state.selectClip,
     moveClip: state.moveClip,
     trimClipEdge: state.trimClipEdge,
-    toggleGroupLink: state.toggleGroupLink
+    toggleGroupLink: state.toggleGroupLink,
+    mediaCacheRevision: state.mediaCacheRevision
   })))
   const operationsByClip = useMemo(() => ({ [clip.id]: clipOperations }), [clip.id, clipOperations])
 
@@ -190,6 +191,7 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
 
   useEffect(() => {
     let cancelled = false
+    setPreviewUrls({})
     const load = async (): Promise<void> => {
       if (!window.api?.getTimelinePreview) return
       const options = isVideo
@@ -203,11 +205,11 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
       }
       setPreviewUrls(next)
     }
-    load()
+    void load().catch(() => {})
     return () => {
       cancelled = true
     }
-  }, [clip.filePath, isVideo])
+  }, [clip.filePath, isVideo, mediaCacheRevision])
 
   const flushPendingMove = useCallback((): void => {
     moveFrameRef.current = null

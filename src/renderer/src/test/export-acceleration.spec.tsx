@@ -26,6 +26,37 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); window.localStorage.clear(); useProjectStore.getState().reset(); vi.clearAllMocks() })
 
+it('can export just an audio selection from a project containing video', async () => {
+  const info = useProjectStore.getState().mediaInfo!
+  const audioInfo = { ...info, filePath: '/sound.wav', audioCodec: 'pcm_s16le', hasAudio: true, hasVideo: false }
+  useProjectStore.setState({ clips: [
+    { id: 'picture', groupId: 'picture', track: 'video', trackIndex: 0, startTime: 0, duration: 3, filePath: info.filePath, mediaInfo: info },
+    { id: 'sound', groupId: 'sound', track: 'audio', trackIndex: 0, startTime: 0, duration: 3, filePath: audioInfo.filePath, mediaInfo: audioInfo }
+  ], selectedClipIds: ['sound'] })
+  render(<PreferencesProvider><ExportDialog open onClose={() => {}} /></PreferencesProvider>)
+  const selection = screen.getByRole('radio', { name: /所选片段/ })
+  fireEvent.click(selection)
+  expect(selection).toBeChecked()
+  fireEvent.click(screen.getByRole('button', { name: '开始导出' }))
+  await waitFor(() => expect(api.startExport).toHaveBeenCalledWith(expect.objectContaining({
+    clips: [expect.objectContaining({ id: 'sound' })], otherSourcePaths: [info.filePath],
+    exportOptions: expect.objectContaining({ format: 'mp3' })
+  })))
+  await act(async () => { finish({ success: true }) })
+})
+
+it('exports the exact end of a range when the display rounds it up', async () => {
+  useProjectStore.setState({ timelineDuration: 3.006 })
+  render(<PreferencesProvider><ExportDialog open onClose={() => {}} /></PreferencesProvider>)
+  fireEvent.click(screen.getByRole('radio', { name: '自定义片段范围' }))
+  expect(screen.getByRole('button', { name: '开始导出' })).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: '开始导出' }))
+  await waitFor(() => expect(api.startExport).toHaveBeenCalledWith(expect.objectContaining({
+    exportOptions: expect.objectContaining({ range: { startTime: 0, endTime: 3.006 } })
+  })))
+  await act(async () => { finish({ success: true }) })
+})
+
 it('passes the filter decode choice to the job and updates the visible encoder on a runtime fallback', async () => {
   render(<PreferencesProvider><ExportDialog open onClose={() => {}} /></PreferencesProvider>)
   fireEvent.change(screen.getByRole('combobox', { name: '视频硬件加速' }), { target: { value: 'prefer-hardware-decode' } })

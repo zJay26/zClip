@@ -116,7 +116,7 @@ export function registerMediaHandlers(): void {
       const info = await getMediaInfo(authorizedPath)
       return {
         success: true,
-        data: { ...info, playbackPath: authorizedPath, playbackIsProxy: false, playbackProxyFailed: false }
+        data: { ...info, filePath, playbackPath: authorizedPath, playbackIsProxy: false, playbackProxyFailed: false }
       }
     } catch (error) {
       return {

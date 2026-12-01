@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, test } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { useProjectStore } from '../stores/project-store'
 import { createDefaultOperations } from '../stores/project-store-helpers'
 import { getAdjacentClipBoundary } from '../stores/timeline-editing'
 import type { TimelineClip } from '@shared/types'
+import { isProjectData } from '@shared/project-validation'
 
 function clip(id: string, startTime: number, duration = 4, track: 'video' | 'audio' = 'video', groupId = id): TimelineClip {
   return {
@@ -23,6 +24,101 @@ function seed(clips: TimelineClip[]) {
 
 describe('everyday timeline editing', () => {
   beforeEach(() => useProjectStore.getState().reset())
+
+  test('splitting preserves muted video, unlinked groups and fades on either side', () => {
+    const store = useProjectStore.getState
+    seed([{ ...clip('video', 0), embeddedAudioEnabled: false }, clip('audio', 0, 4, 'audio', 'video')])
+    useProjectStore.setState({ currentTime: 2, linkedGroups: { video: false }, audioFades: [
+      { id: 'in', clipId: 'audio', kind: 'in', startOffset: 0, endOffset: 1 },
+      { id: 'out', clipId: 'audio', kind: 'out', startOffset: 3, endOffset: 4 }
+    ] })
+    const before = store().buildProjectData()
+    store().splitClipAtPlayhead()
+    expect(store().clips).toHaveLength(4)
+    expect(store().clips.filter((item) => item.track === 'video').every((item) => item.embeddedAudioEnabled === false)).toBe(true)
+    expect(store().clips.every((item) => store().linkedGroups[item.groupId] === false)).toBe(true)
+    const tail = store().clips.find((item) => item.track === 'audio' && item.startTime === 2)!
+    expect(store().audioFades).toEqual([before.audioFades![0],
+      { id: 'out', clipId: tail.id, kind: 'out', startOffset: 1, endOffset: 2 }])
+    expect(isProjectData(store().buildProjectData())).toBe(true)
+    store().undo()
+    expect(store().clips).toEqual(before.clips)
+    expect(store().audioFades).toEqual(before.audioFades)
+  })
+
+  test('track removal and addition have independent undo steps that restore displaced clips', () => {
+    const store = useProjectStore.getState
+    seed([{ ...clip('raised', 0), trackIndex: 1 }])
+    useProjectStore.setState({ videoTrackCount: 2 })
+    const originalClips = store().clips
+    store().removeVideoTrack()
+    expect(store().clips[0].trackIndex).toBe(0)
+    store().addAudioTrack()
+    expect(store().historyPast).toHaveLength(2)
+    store().undo()
+    expect(store().videoTrackCount).toBe(1)
+    store().undo()
+    expect(store().clips).toEqual(originalClips)
+    expect(store().videoTrackCount).toBe(2)
+    store().redo()
+    expect(store().clips[0].trackIndex).toBe(0)
+  })
+
+  test('the inspector trims both linked tracks, and leaves an unlinked partner alone', () => {
+    const store = useProjectStore.getState
+    seed([clip('picture', 0), clip('sound', 0, 4, 'audio', 'picture')])
+    store().selectClip('picture')
+    store().setTrim({ startTime: 1 })
+    const trim = (id: string) => store().operationsByClip[id].find((op) => op.type === 'trim')!.params
+    expect(trim('picture')).toEqual({ startTime: 1, endTime: 4 })
+    expect(trim('sound')).toEqual(trim('picture'))
+    useProjectStore.setState({ linkedGroups: { picture: false } })
+    store().setTrim({ endTime: 3 })
+    expect(trim('sound')).toEqual({ startTime: 1, endTime: 4 })
+  })
+
+  test('cut and paste keep the linked partner when only the primary clip is selected', () => {
+    const store = useProjectStore.getState
+    seed([clip('picture', 0), clip('sound', 0, 4, 'audio', 'picture')])
+    store().cutSelectedClips()
+    expect(store().clips).toHaveLength(0)
+    expect(store().clipboard!.clips).toHaveLength(2)
+    store().pasteCopiedClips()
+    expect(store().clips.map((item) => item.track).sort()).toEqual(['audio', 'video'])
+  })
+
+  test('deselecting the primary changes inspector focus and extreme framing remains saveable', () => {
+    const store = useProjectStore.getState
+    seed([clip('first', 0), clip('second', 4)])
+    store().selectClip('second', 'toggle')
+    store().selectClip('second', 'toggle')
+    expect(store()).toMatchObject({ selectedClipId: 'first', selectedClipIds: ['first'] })
+    store().setTransform({ x: 9876, y: -9876 })
+    store().setProjectSettings({ canvas: { ...store().projectSettings.canvas, preset: 'custom', width: 50000, height: 0 } })
+    expect(store().projectSettings.canvas).toMatchObject({ width: 16384, height: 16 })
+    expect(isProjectData(store().buildProjectData())).toBe(true)
+  })
+
+  test('merge exports internal transitions, audio fades and canvas, and protects other sources', async () => {
+    const store = useProjectStore.getState
+    seed([clip('left', 0), clip('right', 4), clip('other', 8)])
+    useProjectStore.setState({ selectedClipIds: ['left', 'right'],
+      transitions: [{ id: 'cut', leftClipId: 'left', rightClipId: 'right', type: 'crossfade', startOffset: -0.5, endOffset: 0.5 }],
+      audioFades: [{ id: 'fade', clipId: 'right', kind: 'out', startOffset: 3, endOffset: 4 }]
+    })
+    const before = store()
+    const api = { showSaveDialog: vi.fn(async () => '/merged.mp4'), startExport: vi.fn(async () => ({ success: false, error: 'disk full' })) }
+    Object.defineProperty(window, 'api', { configurable: true, value: api })
+    const merging = store().mergeSelectedClips()
+    await store().mergeSelectedClips()
+    await merging
+    expect(api.showSaveDialog).toHaveBeenCalledTimes(1)
+    expect(api.startExport).toHaveBeenCalledWith(expect.objectContaining({
+      transitions: before.transitions, audioFades: before.audioFades, otherSourcePaths: [before.clips[2].filePath],
+      exportOptions: expect.objectContaining({ projectSettings: before.projectSettings })
+    }))
+    expect(store()).toMatchObject({ clips: before.clips, exporting: false, merging: false, toast: { type: 'error' } })
+  })
 
   test('copy/paste preserves internal transitions, fades, links and independent effect IDs through undo/redo', () => {
     seed([clip('left', 0), clip('right', 4), clip('audio', 0, 4, 'audio', 'left')])
@@ -59,6 +155,23 @@ describe('everyday timeline editing', () => {
     useProjectStore.setState({ transitions: [{ id: 'cut', leftClipId: 'left', rightClipId: 'right', type: 'crossfade', startOffset: -0.5, endOffset: 0.5 }] })
     useProjectStore.getState().copySelectedClips()
     expect(useProjectStore.getState().clipboard?.transitions).toEqual([])
+  })
+
+  test('merging the middle of a track keeps the transitions to its neighbors editable', async () => {
+    const store = useProjectStore.getState
+    seed([clip('before', 0), clip('left', 4), clip('right', 8), clip('after', 12)])
+    const transitions = [['before', 'left'], ['left', 'right'], ['right', 'after']].map(([leftClipId, rightClipId]) =>
+      ({ id: leftClipId, leftClipId, rightClipId, type: 'crossfade' as const, startOffset: -0.4, endOffset: 0.4 }))
+    useProjectStore.setState({ transitions, selectedClipIds: ['left', 'right'] })
+    Object.defineProperty(window, 'api', { configurable: true, value: {
+      showSaveDialog: vi.fn(async () => '/merged.mp4'), startExport: vi.fn(async () => ({ success: true })),
+      getMediaInfo: vi.fn(async () => ({ success: true, data: { ...store().clips[0].mediaInfo, filePath: '/merged.mp4', duration: 8 } }))
+    } })
+    await store().mergeSelectedClips()
+    const merged = store().clips.find((item) => item.filePath === '/merged.mp4')!
+    expect(store().transitions.map((item) => [item.leftClipId, item.rightClipId])).toEqual([['before', merged.id], [merged.id, 'after']])
+    store().undo()
+    expect(store().transitions).toEqual(transitions)
   })
 
   test('ripple deletion removes a linked pair once and shifts all later tracks together', () => {

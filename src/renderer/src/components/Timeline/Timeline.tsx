@@ -12,7 +12,6 @@ import {
   RULER_HEIGHT,
   MAX_ZOOM,
   MIN_ZOOM,
-  HEADER_WIDTH,
   getAdaptiveTrackLayout
 } from './timeline-constants'
 import { useTimelineZoom } from './useTimelineZoom'
@@ -90,7 +89,6 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
     linkedGroups,
     transitions,
     audioFades,
-    selectClip,
     addVideoTrack,
     removeVideoTrack,
     addAudioTrack,
@@ -119,7 +117,6 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
     linkedGroups: state.linkedGroups,
     transitions: state.transitions,
     audioFades: state.audioFades,
-    selectClip: state.selectClip,
     addVideoTrack: state.addVideoTrack,
     removeVideoTrack: state.removeVideoTrack,
     addAudioTrack: state.addAudioTrack,

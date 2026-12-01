@@ -102,11 +102,12 @@ const TimeInput: React.FC<TimeInputProps> = ({ label, value, min, max, onChange 
 
   const handleBlur = useCallback(() => {
     setEditing(false)
+    if (text === formatTime(value)) return
     const parsed = parseTime(text)
     if (parsed !== null) {
       onChange(clamp(parsed, min, max))
     }
-  }, [text, min, max, onChange])
+  }, [text, value, min, max, onChange])
 
   return (
     <div>

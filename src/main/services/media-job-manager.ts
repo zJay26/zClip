@@ -14,12 +14,12 @@ async function acquire(): Promise<void> {
     return
   }
   await new Promise<void>((resolve) => queue.push(resolve))
-  activeCount += 1
 }
 
 function release(): void {
-  activeCount = Math.max(0, activeCount - 1)
-  queue.shift()?.()
+  const next = queue.shift()
+  if (next) next()
+  else activeCount -= 1
 }
 
 export function runMediaJob(key: string, args: string[]): Promise<void> {
@@ -35,14 +35,11 @@ export function runMediaJob(key: string, args: string[]): Promise<void> {
         processes.add(proc)
         let stderr = ''
         let settled = false
+        let timedOut = false
         const timeoutMs = key.startsWith('preview:') ? 2 * 60_000 : 30 * 60_000
         const timeout = setTimeout(() => {
+          timedOut = true
           terminateProcess(proc)
-          if (!settled) {
-            settled = true
-            processes.delete(proc)
-            reject(new Error(key.startsWith('preview:') ? '预览生成超时' : '代理生成超时'))
-          }
         }, timeoutMs)
         timeout.unref()
         proc.stderr.on('data', (data) => {
@@ -53,7 +50,9 @@ export function runMediaJob(key: string, args: string[]): Promise<void> {
           settled = true
           clearTimeout(timeout)
           processes.delete(proc)
-          if (code === 0) resolve()
+          if (timedOut) reject(new Error(key.startsWith('preview:') ? '预览生成超时' : '代理生成超时'))
+          else if (generation !== cancellationGeneration) reject(new Error('媒体任务已取消'))
+          else if (code === 0) resolve()
           else reject(new Error(`ffmpeg exit ${code}: ${stderr.slice(-800)}`))
         })
         proc.on('error', (error) => {
@@ -78,5 +77,4 @@ export async function cancelAllMediaJobs(): Promise<void> {
   const pending = Array.from(runningByKey.values())
   processes.forEach(terminateProcess)
   await Promise.allSettled(pending)
-  processes.clear()
 }

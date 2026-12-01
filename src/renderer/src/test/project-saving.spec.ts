@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { useProjectStore } from '../stores/project-store'
+import type { MediaInfo, ProjectData } from '@shared/types'
+import { isProjectData } from '@shared/project-validation'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -10,7 +12,8 @@ function deferred<T>() {
 describe('project save lifecycle', () => {
   const api = {
     showProjectSaveDialog: vi.fn(), saveProjectFile: vi.fn(), saveAutosave: vi.fn(),
-    clearAutosave: vi.fn(), getRecentProjects: vi.fn()
+    clearAutosave: vi.fn(), getRecentProjects: vi.fn(), openProjectFile: vi.fn(),
+    getMediaInfo: vi.fn(), preparePlayback: vi.fn(), openFile: vi.fn()
   }
   beforeEach(() => {
     useProjectStore.getState().reset()
@@ -23,6 +26,99 @@ describe('project save lifecycle', () => {
     Object.defineProperty(window, 'api', { value: api, configurable: true })
   })
   afterEach(() => useProjectStore.getState().reset())
+
+  const info: MediaInfo = { filePath: '/original.mp4', duration: 10, width: 640, height: 360, fps: 30,
+    videoCodec: 'h264', audioCodec: '', hasAudio: false, hasVideo: true, sampleRate: 0, fileSize: 1 }
+
+  test('a superseded open and an open interrupted by an edit preserve the latest document', async () => {
+    const store = useProjectStore.getState
+    const saved = store().buildProjectData()
+    const read = deferred<{ success: boolean; data: ProjectData }>()
+    api.openProjectFile.mockReturnValueOnce(read.promise).mockResolvedValueOnce({ success: true, data: saved })
+    const old = store().openProjectFromPath('/old.zclip')
+    expect(await store().openProjectFromPath('/new.zclip')).toBe(true)
+    read.resolve({ success: true, data: saved })
+    expect(await old).toBe(false)
+    const next = deferred<{ success: boolean; data: ProjectData }>()
+    api.openProjectFile.mockReturnValueOnce(next.promise)
+    const opening = store().openProjectFromPath('/later.zclip')
+    store().setProjectSettings({ frameRate: 24 })
+    next.resolve({ success: true, data: saved })
+    expect(await opening).toBe(false)
+    expect(store()).toMatchObject({ projectFilePath: '/new.zclip', projectDirty: true, projectSettings: { frameRate: 24 } })
+  })
+
+  test('restores split bounds offline, and relink and undo keep the saved document valid', async () => {
+    const store = useProjectStore.getState
+    const saved = store().buildProjectData()
+    saved.clips = [{ id: 'tail', groupId: 'pair', track: 'video', trackIndex: 0, startTime: 0, duration: 10,
+      trimBoundStart: 5, trimBoundEnd: 10, filePath: info.filePath, mediaInfo: info }]
+    saved.operationsByClip = {}
+    api.getMediaInfo.mockResolvedValueOnce({ success: true, data: { ...info, duration: 4 } })
+    await store().recoverAutosave(saved)
+    expect(store().missingMediaPaths).toEqual([info.filePath])
+    expect(store().clips[0].mediaInfo.duration).toBe(10)
+    expect(isProjectData(store().buildProjectData())).toBe(true)
+    const replacement = '/replacement.mp4'
+    api.openFile.mockResolvedValueOnce(replacement)
+    api.getMediaInfo.mockResolvedValueOnce({ success: true, data: { ...info, duration: 8, filePath: replacement } })
+    api.preparePlayback.mockResolvedValueOnce({ success: true, data: { playbackPath: replacement, playbackIsProxy: false } })
+    expect(await store().relinkMissingMedia()).toBe(true)
+    expect(store().clips[0]).toMatchObject({ filePath: replacement, trimBoundStart: 5, trimBoundEnd: 8 })
+    expect(store().missingMediaPaths).toEqual([])
+    expect(isProjectData(store().buildProjectData())).toBe(true)
+    store().undo()
+    expect(store().clips[0].filePath).toBe(info.filePath)
+    expect(store().missingMediaPaths).toEqual([info.filePath])
+  })
+
+  test('pending and queued imports do not add media to a replacement document', async () => {
+    const store = useProjectStore.getState
+    const probe = deferred<{ success: boolean; data: MediaInfo }>()
+    api.getMediaInfo.mockReturnValueOnce(probe.promise)
+    const importing = store().loadFiles([info.filePath])
+    const queued = store().loadFiles(['/queued.mp4'])
+    await vi.waitFor(() => expect(api.getMediaInfo).toHaveBeenCalledTimes(1))
+    store().reset()
+    probe.resolve({ success: true, data: info })
+    await Promise.all([importing, queued])
+    expect(store().clips).toEqual([])
+    expect(store().projectDirty).toBe(false)
+    expect(api.getMediaInfo).toHaveBeenCalledTimes(1)
+    expect(api.preparePlayback).not.toHaveBeenCalled()
+  })
+
+  test('import retains intervening edits and reports a completely failed batch', async () => {
+    const store = useProjectStore.getState
+    const probe = deferred<{ success: boolean; data: MediaInfo }>()
+    api.getMediaInfo.mockReturnValueOnce(probe.promise)
+    api.preparePlayback.mockResolvedValue({ success: false })
+    const importing = store().loadFiles([info.filePath])
+    await vi.waitFor(() => expect(api.getMediaInfo).toHaveBeenCalledTimes(1))
+    const existing = { id: 'existing', groupId: 'existing', track: 'video' as const, trackIndex: 0,
+      startTime: 0, duration: 3, filePath: '/previous.mp4', mediaInfo: { ...info, filePath: '/previous.mp4', duration: 3 } }
+    useProjectStore.setState({ clips: [existing] })
+    probe.resolve({ success: true, data: info })
+    await importing
+    expect(store().clips.map((item) => item.startTime)).toEqual([0, 3])
+    api.getMediaInfo.mockRejectedValueOnce(new Error('unreadable media'))
+    await store().loadFiles(['/broken.mp4'])
+    expect(store()).toMatchObject({ error: 'unreadable media', loading: false })
+    expect(store().clips).toHaveLength(2)
+  })
+
+  test('refreshing the cache prepares each available source once without dirtying the project', async () => {
+    const store = useProjectStore.getState
+    const clip = { id: 'first', groupId: 'first', track: 'video' as const, trackIndex: 0,
+      startTime: 0, duration: info.duration, filePath: info.filePath, mediaInfo: info }
+    useProjectStore.setState({ clips: [clip, { ...clip, id: 'second' }], mediaInfo: info })
+    api.preparePlayback.mockResolvedValue({ success: true, playbackPath: '/new-proxy.mp4', playbackIsProxy: true })
+    const revision = store().mediaCacheRevision
+    store().refreshMediaAfterCacheClear()
+    await vi.waitFor(() => expect(store().clips[1].mediaInfo.playbackPath).toBe('/new-proxy.mp4'))
+    expect(api.preparePlayback).toHaveBeenCalledTimes(1)
+    expect(store()).toMatchObject({ projectDirty: false, documentRevision: 0, mediaCacheRevision: revision + 1 })
+  })
 
   test('saves and autosaves an empty edited project', async () => {
     useProjectStore.getState().setProjectSettings({ frameRate: 60 })

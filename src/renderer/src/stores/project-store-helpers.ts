@@ -89,7 +89,9 @@ export function buildProjectData(state: ProjectStore): ProjectData {
     transitions: structuredClone(state.transitions),
     audioFades: structuredClone(state.audioFades),
     subtitles: structuredClone(state.subtitles),
-    linkedGroups: { ...state.linkedGroups },
+    linkedGroups: Object.fromEntries(Array.from(new Set(state.clips.map((clip) => clip.groupId)))
+      .filter((id) => Object.prototype.hasOwnProperty.call(state.linkedGroups, id))
+      .map((id) => [id, state.linkedGroups[id]])),
     videoTrackCount: state.videoTrackCount,
     audioTrackCount: state.audioTrackCount,
     currentTime: state.currentTime,
@@ -147,23 +149,26 @@ export function getLinkedAudioClipId(
   return audioClip?.id || (canUseEmbeddedAudio ? selected.id : null)
 }
 
+// Store actions replace edited collections. History can retain those immutable
+// references so unchanged clips and operations are shared across undo steps.
 export function takeSnapshot(state: ProjectStore): ProjectSnapshot {
   return {
-    clips: structuredClone(state.clips),
-    operationsByClip: structuredClone(state.operationsByClip),
-    transitions: structuredClone(state.transitions),
-    audioFades: structuredClone(state.audioFades),
-    subtitles: structuredClone(state.subtitles),
+    missingMediaPaths: state.missingMediaPaths,
+    clips: state.clips,
+    operationsByClip: state.operationsByClip,
+    transitions: state.transitions,
+    audioFades: state.audioFades,
+    subtitles: state.subtitles,
     selectedTransitionId: state.selectedTransitionId,
     selectedClipId: state.selectedClipId,
-    selectedClipIds: [...state.selectedClipIds],
+    selectedClipIds: state.selectedClipIds,
     lastSelectedClipId: state.lastSelectedClipId,
-    linkedGroups: { ...state.linkedGroups },
+    linkedGroups: state.linkedGroups,
     timelineDuration: state.timelineDuration,
     videoTrackCount: state.videoTrackCount,
     audioTrackCount: state.audioTrackCount,
     currentTime: state.currentTime,
-    projectSettings: structuredClone(state.projectSettings)
+    projectSettings: state.projectSettings
   }
 }
 
@@ -184,6 +189,7 @@ export function applySnapshot(
     transitionClips.find((clip) => clip.filePath === state.sourceFile) ||
     transitionClips[0]
   return {
+    missingMediaPaths: snapshot.missingMediaPaths,
     clips: snapshot.clips,
     operationsByClip: snapshot.operationsByClip,
     transitions: snapshot.transitions,
@@ -200,7 +206,7 @@ export function applySnapshot(
     videoTrackCount: snapshot.videoTrackCount,
     audioTrackCount: snapshot.audioTrackCount,
     currentTime: snapshot.currentTime,
-    projectSettings: structuredClone(snapshot.projectSettings),
+    projectSettings: snapshot.projectSettings,
     sourceFile: activeClip?.filePath ?? null,
     mediaInfo: activeClip?.mediaInfo ?? null,
     duration: activeClip?.duration ?? 0,

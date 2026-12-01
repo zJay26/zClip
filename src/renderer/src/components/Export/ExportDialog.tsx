@@ -218,8 +218,8 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
   })))
   const hasAnyVideo = clips.some((clip) => clip.track === 'video' && clip.mediaInfo.hasVideo)
   const isAudioOnly = clips.length > 0 ? !hasAnyVideo : mediaInfo ? !mediaInfo.hasVideo : false
-  const selectedClips = clips.filter((clip) => selectedClipIds.includes(clip.id))
-  const selectedHasVideo = selectedClips.some((clip) => clip.track === 'video' && clip.mediaInfo.hasVideo)
+  const selectedIds = new Set(selectedClipIds)
+  const selectedHasVideo = clips.some((clip) => selectedIds.has(clip.id) && clip.track === 'video' && clip.mediaInfo.hasVideo)
   const effectiveAudioOnly =
     exportMode === 'selection' && selectedClipIds.length > 0
       ? !selectedHasVideo
@@ -260,15 +260,14 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
     }
   }, [format, effectiveAudioOnly])
 
+  const wasOpen = useRef(false)
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpen.current) {
       setStep('configure')
       setExportMode('timeline')
       setRangeStartText('00:00.00')
       setRangeEndText(formatTime(timelineDuration))
-      if (!effectiveAudioOnly) {
-        setFormat('mp4')
-      }
+      setFormat(isAudioOnly ? 'mp3' : 'mp4')
       const host = configureScrollRef.current
       if (host) {
         requestAnimationFrame(() => {
@@ -276,7 +275,8 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
         })
       }
     }
-  }, [open, effectiveAudioOnly, timelineDuration])
+    wasOpen.current = open
+  }, [open, isAudioOnly, timelineDuration])
 
   useEffect(() => {
     if (!exporting) {
@@ -337,13 +337,17 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
 
   if (!open) return null
 
+  const parsedRangeStart = parseTime(rangeStartText)
+  // The displayed endpoint is rounded to centiseconds. Keep the exact end of
+  // the timeline when the user exports through that displayed endpoint.
+  const parsedRangeEnd = rangeEndText === formatTime(timelineDuration) ? timelineDuration : parseTime(rangeEndText)
   const handleExport = async (): Promise<void> => {
     let scope: ExportScope = { mode: 'timeline' }
     if (exportMode === 'selection') {
       scope = { mode: 'selection' }
     } else if (exportMode === 'range') {
-      const startTime = parseTime(rangeStartText)
-      const endTime = parseTime(rangeEndText)
+      const startTime = parsedRangeStart
+      const endTime = parsedRangeEnd
       if (startTime === null || endTime === null || endTime <= startTime) {
         return
       }
@@ -369,8 +373,6 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
     onClose()
   }
 
-  const parsedRangeStart = parseTime(rangeStartText)
-  const parsedRangeEnd = parseTime(rangeEndText)
   const rangeValid =
     exportMode !== 'range' ||
     (parsedRangeStart !== null &&

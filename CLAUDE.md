@@ -42,7 +42,7 @@ src/shared/        # 共享类型与纯工具函数（两端共用）
 - `services/ffmpeg.ts` — 薄封装层：`probe()` 读取元数据，`runFFmpeg()` 执行并解析进度
 - `services/media-engine.ts` — 将单片段 `MediaOperation[]` 翻译为 FFmpeg 参数（滤镜图）
 - `services/export-service.ts` — 多片段时间轴导出：范围裁剪、filter_complex 构建、分辨率/质量映射、ETA 计算
-- `services/audio-filters.ts` — 构建音频滤镜链（atempo、asetrate、volume），大范围变速时自动倍频
+- `services/audio-filters.ts` — 构建音频滤镜链（atempo、rubberband、volume），大范围变速时自动倍频
 - `services/project-files.ts` — `.zclip` 项目 JSON 读写、自动保存、最近打开记录
 - `services/media-preview.ts` / `media-proxy.ts` — 缩略图/波形生成、代理文件管理
 
@@ -67,5 +67,5 @@ src/shared/        # 共享类型与纯工具函数（两端共用）
 - **链接组**在移动、裁剪、删除、变速等操作中保持视频+音频配对同步
 - **时间轴重叠解决**（`resolveClipOverlaps`）自动将重叠片段向右推；活动片段（正在拖拽/裁剪的）拥有优先权
 - **音频播放**使用受数量上限约束的 `<audio>` 控制器与 Web Audio API 完成多轨混音、音量和淡化；变调片段按需生成并复用 FFmpeg 音调代理
-- **导出进度**从 FFmpeg stderr 解析（`time=` 和 `speed=` 正则），ETA 通过最近样本中位数平滑
+- **导出进度**从 FFmpeg 的 `-progress pipe:1` 标准输出解析（`out_time_us`、`speed`、`progress` 字段），ETA 通过最近样本中位数平滑
 - **路径别名**：`@shared` → `src/shared`，`@renderer` → `src/renderer/src`

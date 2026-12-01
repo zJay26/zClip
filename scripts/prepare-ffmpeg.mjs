@@ -153,6 +153,11 @@ function reportsExpectedVersion(binaryPath, tool) {
   return result.status === 0 && new RegExp(`^${tool} version ${FFMPEG_VERSION}\\b`, 'm').test(result.stdout)
 }
 
+async function hasRedistributionFile(name) {
+  const document = await fs.stat(path.join(outputDirectory, name)).catch(() => null)
+  return document?.isFile() && document.size > 0
+}
+
 if (process.platform !== 'win32' || process.arch !== 'x64') {
   throw new Error('zClip currently packages FFmpeg only for Windows x64')
 }
@@ -160,10 +165,11 @@ if (process.platform !== 'win32' || process.arch !== 'x64') {
 const cachedFfmpeg = path.join(outputDirectory, 'ffmpeg.exe')
 const cachedFfprobe = path.join(outputDirectory, 'ffprobe.exe')
 if (
-  reportsExpectedVersion(cachedFfmpeg, 'ffmpeg') &&
-  reportsExpectedVersion(cachedFfprobe, 'ffprobe') &&
   await fileSha256(cachedFfmpeg).catch(() => '') === FFMPEG_SHA256 &&
-  await fileSha256(cachedFfprobe).catch(() => '') === FFPROBE_SHA256
+  await fileSha256(cachedFfprobe).catch(() => '') === FFPROBE_SHA256 &&
+  await hasRedistributionFile('LICENSE') && await hasRedistributionFile('README.txt') &&
+  reportsExpectedVersion(cachedFfmpeg, 'ffmpeg') &&
+  reportsExpectedVersion(cachedFfprobe, 'ffprobe')
 ) {
   await writeSourceMetadata()
   console.log(`FFmpeg/FFprobe ${FFMPEG_VERSION} already prepared.`)
@@ -203,11 +209,11 @@ try {
     fs.copyFile(sourceLicense, path.join(outputDirectory, 'LICENSE')),
     fs.copyFile(sourceReadme, path.join(outputDirectory, 'README.txt'))
   ])
-  if (!reportsExpectedVersion(cachedFfmpeg, 'ffmpeg') || !reportsExpectedVersion(cachedFfprobe, 'ffprobe')) {
-    throw new Error('Extracted FFmpeg binaries do not report the pinned version')
-  }
   if (await fileSha256(cachedFfmpeg) !== FFMPEG_SHA256 || await fileSha256(cachedFfprobe) !== FFPROBE_SHA256) {
     throw new Error('Extracted FFmpeg binary hash does not match the pinned archive contents')
+  }
+  if (!reportsExpectedVersion(cachedFfmpeg, 'ffmpeg') || !reportsExpectedVersion(cachedFfprobe, 'ffprobe')) {
+    throw new Error('Extracted FFmpeg binaries do not report the pinned version')
   }
   await writeSourceMetadata()
   console.log(`Prepared FFmpeg/FFprobe ${FFMPEG_VERSION} in ${outputDirectory}`)

@@ -72,6 +72,14 @@ function getContentType(filePath: string): string {
   return MEDIA_CONTENT_TYPES[extname(filePath).toLowerCase()] || 'application/octet-stream'
 }
 
+export function getLocalMediaOrigins(devRendererUrl?: string): Set<string> {
+  // Node's URL.origin returns "null" for custom schemes, while Chromium
+  // serializes our registered standard scheme as zclip-app://app.
+  const origins = new Set(['null', 'zclip-app://app'])
+  if (devRendererUrl) origins.add(new URL(devRendererUrl).origin)
+  return origins
+}
+
 function createHeaders(filePath: string, request: Request, allowedOrigins: ReadonlySet<string>): Headers {
   const headers = new Headers({
     'Accept-Ranges': 'bytes',
@@ -91,7 +99,7 @@ function createHeaders(filePath: string, request: Request, allowedOrigins: Reado
 export async function createLocalMediaResponse(
   filePath: string,
   request: Request,
-  allowedOrigins: ReadonlySet<string> = new Set(['null', 'zclip-app://app'])
+  allowedOrigins: ReadonlySet<string> = getLocalMediaOrigins()
 ): Promise<Response> {
   const fileStat = await stat(filePath)
   if (!fileStat.isFile()) return new Response('Media not found', { status: 404 })

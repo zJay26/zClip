@@ -14,7 +14,7 @@ import {
 import { enforceCachePolicies } from './services/cache-manager'
 import { cancelAllMediaJobs } from './services/media-job-manager'
 import { cancelExport } from './services/export-service'
-import { createLocalMediaResponse } from './local-media-response'
+import { createLocalMediaResponse, getLocalMediaOrigins } from './local-media-response'
 import { isSupportedMediaExtension } from '../shared/media-formats'
 import {
   assertTrustedIpcEvent,
@@ -56,7 +56,7 @@ async function shutdownAndQuit(): Promise<void> {
 function requestAppClose(): void {
   if (!mainWindow || mainWindow.isDestroyed() || closeRequestPending) return
   closeRequestPending = true
-  mainWindow.webContents.send(IPC_CHANNELS.APP_CLOSE_REQUEST)
+  if (rendererReady) mainWindow.webContents.send(IPC_CHANNELS.APP_CLOSE_REQUEST)
 }
 
 ipcMain.on(IPC_CHANNELS.APP_CLOSE_RESPONSE, async (event, decision: AppCloseDecision) => {
@@ -90,13 +90,15 @@ ipcMain.on(IPC_CHANNELS.RENDERER_READY, (event) => {
     console.warn('Rejected renderer ready signal:', event.senderFrame?.url, error)
     return
   }
+  if (rendererReady) return
   rendererReady = true
   if (pendingOpenFiles.length > 0) {
     const uniqueFiles = Array.from(new Set(pendingOpenFiles))
     pendingOpenFiles.length = 0
     sendOpenFiles(uniqueFiles)
   }
-  if (smokeTestMode) requestAppClose()
+  if (closeRequestPending) event.sender.send(IPC_CHANNELS.APP_CLOSE_REQUEST)
+  else if (smokeTestMode) requestAppClose()
 })
 
 function extractFilePaths(argv: string[]): string[] {
@@ -350,6 +352,7 @@ app.whenReady().then(async () => {
     createRendererAssetResponse(join(__dirname, '../renderer'), request)
   )
   // Register custom protocol to serve local media files safely.
+  const allowedOrigins = getLocalMediaOrigins(is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined)
   protocol.handle('local-media', async (request) => {
     try {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -366,10 +369,6 @@ app.whenReady().then(async () => {
           ? decodedUrlPath.slice(1)
           : decodedUrlPath
       const authorizedPath = await assertAuthorizedMediaPath(decodedPath)
-      const allowedOrigins = new Set(['null', new URL(PRODUCTION_RENDERER_URL).origin])
-      if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-        allowedOrigins.add(new URL(process.env['ELECTRON_RENDERER_URL']).origin)
-      }
       return await createLocalMediaResponse(authorizedPath, request, allowedOrigins)
     } catch (error) {
       console.error('Failed to load local media:', error)

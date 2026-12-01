@@ -7,15 +7,7 @@ import { ipcMain, dialog, BrowserWindow } from 'electron'
 import path from 'path'
 import fs from 'fs/promises'
 import { IPC_CHANNELS } from '../../shared/types'
-import type {
-  AudioFadeSegment,
-  SubtitleCue,
-  MediaInfo,
-  MediaOperation,
-  ExportOptions,
-  TimelineClip,
-  TimelineTransition
-} from '../../shared/types'
+import type { ExportOptions, ExportPayload } from '../../shared/types'
 import { exportCancellationSignal, startExport, startTimelineExport, cancelExport } from '../services/export-service'
 import { assertNonEmptyString, assertPlainObject, assertTrustedIpcEvent } from '../security/ipc-security'
 import {
@@ -27,7 +19,7 @@ import {
   isTimelineTransition
 } from '../../shared/project-validation'
 import { normalizeTimelineTransitions } from '../../shared/transition-utils'
-import { assertAuthorizedMediaPath } from '../security/media-access'
+import { assertAuthorizedMediaPath, isMediaPathAuthorized } from '../security/media-access'
 import {
   consumeFileCapability,
   grantFileCapability,
@@ -112,7 +104,7 @@ function validateExportOptions(options: ExportOptions): void {
   }
 }
 
-async function authorizeExportSources(paths: string[], outputPath: string): Promise<void> {
+export async function authorizeExportSources(paths: string[], outputPath: string, otherPaths: string[] = []): Promise<void> {
   const normalizeKey = (value: string): string => {
     const resolved = path.resolve(value)
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved
@@ -122,6 +114,16 @@ async function authorizeExportSources(paths: string[], outputPath: string): Prom
     return path.join(parent, path.basename(outputPath))
   })
   const normalizedOutput = normalizeKey(outputIdentity)
+  if (!Array.isArray(otherPaths) || otherPaths.length > 10_000) throw new Error('项目素材列表无效')
+  for (const filePath of Array.from(new Set(otherPaths))) {
+    assertNonEmptyString(filePath, 'sourcePath')
+    if (!isMediaPathAuthorized(filePath)) throw new Error('项目素材路径未授权')
+    // An offline, unselected source need not be readable to export this selection.
+    const realPath = await fs.realpath(filePath).catch(() => filePath)
+    if (normalizeKey(realPath) === normalizedOutput || normalizeKey(filePath) === normalizeKey(outputPath)) {
+      throw new Error('输出文件不能覆盖项目中的源素材')
+    }
+  }
   for (const filePath of Array.from(new Set(paths))) {
     const authorizedPath = await assertAuthorizedMediaPath(filePath)
     if (normalizeKey(authorizedPath) === normalizedOutput) {
@@ -134,7 +136,7 @@ export function registerExportHandlers(): void {
   // Show save dialog
   ipcMain.handle(IPC_CHANNELS.SHOW_SAVE_DIALOG, async (event, defaultName: string) => {
     assertTrustedIpcEvent(event)
-    assertNonEmptyString(defaultName, 'defaultName', 255)
+    assertNonEmptyString(defaultName, 'defaultName')
     const win = BrowserWindow.fromWebContents(event.sender)
     if (!win) return null
 
@@ -158,16 +160,7 @@ export function registerExportHandlers(): void {
     IPC_CHANNELS.EXPORT_START,
     async (
       event,
-      payload: {
-        mediaInfo?: MediaInfo
-        operations?: MediaOperation[]
-        clips?: TimelineClip[]
-        operationsByClip?: Record<string, MediaOperation[]>
-        transitions?: TimelineTransition[]
-        audioFades?: AudioFadeSegment[]
-        subtitles?: SubtitleCue[]
-        exportOptions: ExportOptions
-      }
+      payload: ExportPayload
     ) => {
       const win = BrowserWindow.fromWebContents(event.sender)
       if (!win) return { success: false, error: '未找到导出窗口' }
@@ -194,6 +187,7 @@ export function registerExportHandlers(): void {
         if (payload.clips && payload.clips.length > 0 && payload.operationsByClip) {
           assertPlainObject(payload.operationsByClip, 'operationsByClip')
           const clipIds = new Set(payload.clips.map((clip) => clip.id))
+          if (clipIds.size !== payload.clips.length) throw new Error('时间线片段 ID 重复')
           for (const [clipId, operations] of Object.entries(payload.operationsByClip)) {
             if (!clipIds.has(clipId) || !Array.isArray(operations) || operations.length > 100 || !operations.every(isMediaOperation)) {
               throw new Error('片段操作数据无效')
@@ -214,7 +208,7 @@ export function registerExportHandlers(): void {
             payload.clips,
             payload.operationsByClip
           )
-          await authorizeExportSources(payload.clips.map((clip) => clip.filePath), payload.exportOptions.outputPath)
+          await authorizeExportSources(payload.clips.map((clip) => clip.filePath), payload.exportOptions.outputPath, payload.otherSourcePaths)
           if (!consumeFileCapability('export-write', payload.exportOptions.outputPath)) {
             throw new Error('导出路径授权已使用，请重新选择保存位置')
           }
@@ -228,7 +222,7 @@ export function registerExportHandlers(): void {
             payload.subtitles || [], signal
           )
         } else if (payload.mediaInfo && isMediaInfo(payload.mediaInfo) && payload.operations) {
-          await authorizeExportSources([payload.mediaInfo.filePath], payload.exportOptions.outputPath)
+          await authorizeExportSources([payload.mediaInfo.filePath], payload.exportOptions.outputPath, payload.otherSourcePaths)
           if (!consumeFileCapability('export-write', payload.exportOptions.outputPath)) {
             throw new Error('导出路径授权已使用，请重新选择保存位置')
           }

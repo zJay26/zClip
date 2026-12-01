@@ -11,8 +11,6 @@ import { isSupportedMediaExtension } from './media-formats'
 import { getClipTimelineRange, getTimelineDuration } from './timeline-utils'
 import { normalizeTimelineTransitions } from './transition-utils'
 
-const OPERATION_TYPES = new Set(['trim', 'speed', 'volume', 'pitch', 'transform', 'fade'])
-const TRACK_TYPES = new Set(['video', 'audio'])
 const TRANSITION_TYPES = new Set([
   'crossfade', 'fadeblack', 'fadewhite', 'wipeleft', 'wiperight', 'slideleft', 'slideright'
 ])
@@ -23,6 +21,10 @@ function object(value: unknown): value is Record<string, unknown> {
 
 function finite(value: unknown, min = -Number.MAX_VALUE, max = Number.MAX_VALUE): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+}
+
+function isRotation(value: unknown): boolean {
+  return value === 0 || value === 90 || value === 180 || value === 270
 }
 
 function validId(value: unknown): value is string {
@@ -53,7 +55,7 @@ export function isMediaInfo(value: unknown): value is MediaInfo {
     (!hasVideo || (value.width > 0 && value.height > 0 && value.fps > 0 && value.videoCodec.length > 0)) &&
     (!hasAudio || (value.sampleRate > 0 && value.audioCodec.length > 0)) &&
     optionalString(value.containerFormat, 256) && optionalString(value.pixelFormat, 128) &&
-    (value.rotation === undefined || [0, 90, 180, 270].includes(Number(value.rotation))) &&
+    (value.rotation === undefined || isRotation(value.rotation)) &&
     (value.isVariableFrameRate === undefined || typeof value.isVariableFrameRate === 'boolean') &&
     (value.sampleAspectRatio === undefined || (typeof value.sampleAspectRatio === 'string' && value.sampleAspectRatio.length <= 64)) &&
     (value.colorSpace === undefined || (typeof value.colorSpace === 'string' && value.colorSpace.length <= 128)) &&
@@ -64,7 +66,7 @@ export function isMediaInfo(value: unknown): value is MediaInfo {
 }
 
 export function isMediaOperation(value: unknown): value is MediaOperation {
-  if (!object(value) || !validId(value.id) || !OPERATION_TYPES.has(String(value.type))) return false
+  if (!object(value) || !validId(value.id)) return false
   if (typeof value.enabled !== 'boolean' || !object(value.params)) return false
   const params = value.params
   switch (value.type) {
@@ -75,9 +77,9 @@ export function isMediaOperation(value: unknown): value is MediaOperation {
     case 'fade': return finite(params.fadeIn, 0, 3600) && finite(params.fadeOut, 0, 3600)
     case 'transform':
       return (
-        ['contain', 'cover', 'stretch'].includes(String(params.fit)) &&
+        typeof params.fit === 'string' && ['contain', 'cover', 'stretch'].includes(params.fit) &&
         finite(params.scale, 0.1, 4) && finite(params.x, -2000, 2000) &&
-        finite(params.y, -2000, 2000) && [0, 90, 180, 270].includes(Number(params.rotation)) &&
+        finite(params.y, -2000, 2000) && isRotation(params.rotation) &&
         finite(params.opacity, 0, 100) && typeof params.flipX === 'boolean' && typeof params.flipY === 'boolean'
       )
     default: return false
@@ -90,7 +92,7 @@ export function isTimelineClip(value: unknown): value is TimelineClip {
       typeof value.filePath !== 'string' || value.filePath.length === 0 || value.filePath.length > 32_768 || value.filePath.includes('\0') ||
       !isSupportedMediaExtension(value.filePath) ||
       !finite(value.startTime, 0, 60 * 60 * 24 * 365) || !finite(value.duration, 0.001, 60 * 60 * 24 * 365) ||
-      !TRACK_TYPES.has(String(value.track)) || !finite(value.trackIndex, 0, 64) || !Number.isInteger(value.trackIndex) ||
+      (value.track !== 'video' && value.track !== 'audio') || !finite(value.trackIndex, 0, 64) || !Number.isInteger(value.trackIndex) ||
       (value.embeddedAudioEnabled !== undefined && typeof value.embeddedAudioEnabled !== 'boolean') ||
       !isMediaInfo(value.mediaInfo) || value.mediaInfo.filePath !== value.filePath) return false
   const trimBoundStart = value.trimBoundStart ?? 0
@@ -100,7 +102,7 @@ export function isTimelineClip(value: unknown): value is TimelineClip {
 }
 
 export function isTimelineTransition(value: unknown): value is TimelineTransition {
-  return object(value) && validId(value.id) && TRANSITION_TYPES.has(String(value.type)) &&
+  return object(value) && validId(value.id) && typeof value.type === 'string' && TRANSITION_TYPES.has(value.type) &&
     validId(value.leftClipId) && validId(value.rightClipId) && value.leftClipId !== value.rightClipId &&
     finite(value.startOffset, -3600, -0.001) && finite(value.endOffset, 0.001, 3600) &&
     value.endOffset > value.startOffset
@@ -108,8 +110,8 @@ export function isTimelineTransition(value: unknown): value is TimelineTransitio
 
 export function isAudioFadeSegment(value: unknown): value is AudioFadeSegment {
   return object(value) && validId(value.id) && validId(value.clipId) &&
-    ['in', 'out'].includes(String(value.kind)) && finite(value.startOffset, 0, 3600) &&
-    finite(value.endOffset, value.startOffset as number, 3600) && value.endOffset > value.startOffset
+    (value.kind === 'in' || value.kind === 'out') && finite(value.startOffset, 0, 10 * 365 * 24 * 3600) &&
+    finite(value.endOffset, value.startOffset as number, 10 * 365 * 24 * 3600) && value.endOffset > value.startOffset
 }
 
 export const MAX_SUBTITLE_CUES = 2000
@@ -201,7 +203,7 @@ export function isProjectData(value: unknown): value is ProjectData {
   const timelineDuration = getTimelineDuration(value.clips, value.operationsByClip as Record<string, MediaOperation[]>)
   if (!finite(value.currentTime, 0, Math.max(0, timelineDuration) + 0.001) || !object(value.projectSettings) || !object(value.projectSettings.canvas)) return false
   const canvas = value.projectSettings.canvas
-  return ['source', 'landscape', 'portrait', 'square', 'social', 'custom'].includes(String(canvas.preset)) &&
+  return typeof canvas.preset === 'string' && ['source', 'landscape', 'portrait', 'square', 'social', 'custom'].includes(canvas.preset) &&
     finite(canvas.width, 16, 16_384) && Number.isInteger(canvas.width) &&
     finite(canvas.height, 16, 16_384) && Number.isInteger(canvas.height) &&
     typeof canvas.backgroundColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(canvas.backgroundColor) &&

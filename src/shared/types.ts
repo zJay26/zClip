@@ -256,16 +256,20 @@ export interface ExportOptions {
   gifLoop?: AnimatedLoopMode
 }
 
-export interface TimelineExportPayload {
-  clips: TimelineClip[]
-  operationsByClip: Record<string, MediaOperation[]>
+export interface ExportPayload {
+  mediaInfo?: MediaInfo
+  operations?: MediaOperation[]
+  clips?: TimelineClip[]
+  operationsByClip?: Record<string, MediaOperation[]>
+  /** Unselected sources still belong to the project and must not be overwritten. */
+  otherSourcePaths?: string[]
   transitions?: TimelineTransition[]
   audioFades?: AudioFadeSegment[]
   subtitles?: SubtitleCue[]
   exportOptions: ExportOptions
 }
 
-/** 导出进度 */
+/** 持久化项目数据 */
 export interface ProjectData {
   schemaVersion: 1
   savedAt: string

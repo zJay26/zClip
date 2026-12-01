@@ -55,6 +55,7 @@ const CanvasControl: React.FC = () => {
             type="number"
             className="ui-input w-full font-mono"
             min={16}
+            max={16_384}
             value={canvas.width}
             onChange={(e) =>
               updateCanvas({
@@ -70,6 +71,7 @@ const CanvasControl: React.FC = () => {
             type="number"
             className="ui-input w-full font-mono"
             min={16}
+            max={16_384}
             value={canvas.height}
             onChange={(e) =>
               updateCanvas({

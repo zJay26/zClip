@@ -39,18 +39,20 @@ const DEFAULT_PROBE_TIMEOUT_MS = 30_000
 const EXPORT_STALL_TIMEOUT_MS = 5 * 60_000
 
 export function terminateProcess(proc: ChildProcess): void {
-  if (proc.exitCode !== null || proc.killed) return
+  if (proc.exitCode !== null || proc.signalCode !== null || proc.killed) return
   proc.kill('SIGTERM')
   const forceTimer = setTimeout(() => {
-    if (proc.exitCode !== null) return
+    if (proc.exitCode !== null || proc.signalCode !== null) return
     if (process.platform === 'win32' && proc.pid) {
       const killer = spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], { windowsHide: true })
+      killer.once('error', () => proc.kill('SIGKILL'))
       killer.unref()
     } else {
       proc.kill('SIGKILL')
     }
   }, 2_000)
   forceTimer.unref()
+  proc.once('close', () => clearTimeout(forceTimer))
 }
 
 export function probe(
@@ -58,6 +60,10 @@ export function probe(
   options: { timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      reject(new Error('媒体探测已取消'))
+      return
+    }
     const args = [
       '-v', 'error',
       '-print_format', 'json',
@@ -88,20 +94,17 @@ export function probe(
       finish(() => reject(new Error('媒体探测超时，请检查素材是否损坏')))
     }, options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS)
     timeout.unref()
-    if (options.signal?.aborted) {
-      onAbort()
-      return
-    }
     options.signal?.addEventListener('abort', onAbort, { once: true })
 
-    proc.stdout.on('data', (data) => {
-      stdoutBytes += data.length
+    proc.stdout.setEncoding('utf8')
+    proc.stdout.on('data', (data: string) => {
+      stdoutBytes += Buffer.byteLength(data)
       if (stdoutBytes > MAX_PROBE_OUTPUT_BYTES) {
         terminateProcess(proc)
         finish(() => reject(new Error('媒体元数据超过安全上限')))
         return
       }
-      stdout += data.toString()
+      stdout += data
     })
     proc.stderr.on('data', (data) => {
       stderr = `${stderr}${data.toString()}`.slice(-16_384)

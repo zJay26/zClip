@@ -1,6 +1,8 @@
 import { app } from 'electron'
 import fs from 'fs/promises'
 import path from 'path'
+import { randomUUID } from 'crypto'
+import { cancelAllMediaJobs } from './media-job-manager'
 
 export interface CacheStats {
   bytes: number
@@ -13,6 +15,9 @@ const CACHE_POLICIES = [
 ]
 let enforcementTimer: NodeJS.Timeout | null = null
 let lastEnforcedAt = 0
+const pendingFiles = new Map<string, Promise<void>>()
+const activeTempPaths = new Set<string>()
+let clearingCaches: Promise<void> | null = null
 
 interface CacheEntry {
   filePath: string
@@ -46,7 +51,7 @@ export function getCacheEvictionPaths(
   return evicted
 }
 
-export function scheduleCacheEnforcement(): void {
+function scheduleCacheEnforcement(): void {
   if (enforcementTimer || Date.now() - lastEnforcedAt < 60_000) return
   enforcementTimer = setTimeout(() => {
     enforcementTimer = null
@@ -56,9 +61,37 @@ export function scheduleCacheEnforcement(): void {
   enforcementTimer.unref()
 }
 
-export async function touchCacheFile(filePath: string): Promise<void> {
-  const now = new Date()
-  await fs.utimes(filePath, now, now).catch(() => {})
+export async function ensureCacheFile(filePath: string, generate: (tempPath: string) => Promise<void>): Promise<void> {
+  if (clearingCaches) await clearingCaches
+  const pending = pendingFiles.get(filePath)
+  if (pending) return pending
+  const work = (async () => {
+    const existing = await fs.stat(filePath).catch(() => null)
+    if (!existing?.isFile() || !existing.size) {
+      await fs.mkdir(path.dirname(filePath), { recursive: true })
+      if (clearingCaches) throw new Error('媒体缓存清理中')
+      const tempPath = `${filePath}.${randomUUID()}.tmp${path.extname(filePath)}`
+      activeTempPaths.add(tempPath)
+      try {
+        await generate(tempPath)
+        const output = await fs.stat(tempPath)
+        if (!output.isFile() || !output.size) throw new Error('生成的媒体缓存为空')
+        await fs.rename(tempPath, filePath)
+      } finally {
+        activeTempPaths.delete(tempPath)
+        await fs.unlink(tempPath).catch(() => {})
+      }
+    }
+    const now = new Date()
+    await fs.utimes(filePath, now, now).catch(() => {})
+    scheduleCacheEnforcement()
+  })()
+  pendingFiles.set(filePath, work)
+  try {
+    await work
+  } finally {
+    pendingFiles.delete(filePath)
+  }
 }
 
 async function entriesFor(directory: string) {
@@ -80,7 +113,7 @@ export async function enforceCachePolicies(): Promise<void> {
   const now = Date.now()
   for (const policy of CACHE_POLICIES) {
     const directory = path.join(app.getPath('userData'), policy.name)
-    const entries = await entriesFor(directory)
+    const entries = (await entriesFor(directory)).filter((entry) => !activeTempPaths.has(entry.filePath))
     for (const filePath of getCacheEvictionPaths(entries, policy, now)) {
       await fs.unlink(filePath).catch(() => {})
     }
@@ -93,8 +126,18 @@ export async function getCacheStats(): Promise<CacheStats> {
 }
 
 export async function clearMediaCaches(): Promise<void> {
-  for (const policy of CACHE_POLICIES) {
-    const directory = path.join(app.getPath('userData'), policy.name)
-    await fs.rm(directory, { recursive: true, force: true })
+  if (clearingCaches) return clearingCaches
+  clearingCaches = (async () => {
+    await cancelAllMediaJobs()
+    await Promise.allSettled(pendingFiles.values())
+    for (const policy of CACHE_POLICIES) {
+      const directory = path.join(app.getPath('userData'), policy.name)
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  })()
+  try {
+    await clearingCaches
+  } finally {
+    clearingCaches = null
   }
 }
