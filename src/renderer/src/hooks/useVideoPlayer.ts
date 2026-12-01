@@ -2,7 +2,7 @@
 // useVideoPlayer — 封装 <video> 元素播放状态同步
 // ============================================================
 
-import { useRef, useEffect, useCallback, useState } from 'react'
+import { useRef, useEffect, useCallback, useMemo, useState } from 'react'
 import { useProjectStore } from '../stores/project-store'
 import { useShallow } from 'zustand/react/shallow'
 import type { TimelineClip } from '../../../shared/types'
@@ -15,7 +15,7 @@ import {
 } from '../../../shared/timeline-utils'
 import {
   getEligibleTransitionCuts,
-  getTimelineTransitionTiming,
+  getTimelineTransitionTimings,
   transitionTimelineTimeToMediaTime,
   type TransitionCut,
   type TimelineTransitionTiming
@@ -77,8 +77,7 @@ export function useVideoPlayer() {
     transitions,
     audioFades,
     setCurrentTime,
-    setPlaying,
-    activateClip
+    setPlaying
   } = useProjectStore(useShallow((state) => ({
     clips: state.clips,
     selectedClipId: state.selectedClipId,
@@ -88,8 +87,7 @@ export function useVideoPlayer() {
     transitions: state.transitions,
     audioFades: state.audioFades,
     setCurrentTime: state.setCurrentTime,
-    setPlaying: state.setPlaying,
-    activateClip: state.activateClip
+    setPlaying: state.setPlaying
   })))
 
   const selectedClip = clips.find((clip) => clip.id === selectedClipId) || null
@@ -211,11 +209,13 @@ export function useVideoPlayer() {
     [clips, operationsByClip, getClipRange]
   )
 
+  const cuts = useMemo(() => getEligibleTransitionCuts(clips, operationsByClip), [clips, operationsByClip])
+  const transitionTimings = useMemo(() => getTimelineTransitionTimings(transitions, cuts), [transitions, cuts])
+
   const findActiveTransitionAtTime = useCallback((time: number) => {
-    let active: ReturnType<typeof getTimelineTransitionTiming> = null
-    for (const transition of transitions) {
-      const timing = getTimelineTransitionTiming(transition, clips, operationsByClip)
-      if (!timing || time < timing.start || time >= timing.end) continue
+    let active: TimelineTransitionTiming | null = null
+    for (const timing of transitionTimings) {
+      if (time < timing.start || time >= timing.end) continue
       if (
         !active ||
         timing.trackIndex > active.trackIndex ||
@@ -223,27 +223,25 @@ export function useVideoPlayer() {
       ) active = timing
     }
     return active
-  }, [clips, operationsByClip, transitions])
+  }, [transitionTimings])
 
   const findPreparedTransitionAtTime = useCallback((time: number, lead = 1.25) => {
     let prepared: TimelineTransitionTiming | null = null
-    for (const transition of transitions) {
-      const timing = getTimelineTransitionTiming(transition, clips, operationsByClip)
-      if (!timing || time < timing.start - lead || time > timing.end) continue
+    for (const timing of transitionTimings) {
+      if (time < timing.start - lead || time > timing.end) continue
       if (!prepared || timing.start < prepared.start) prepared = timing
     }
     return prepared
-  }, [clips, operationsByClip, transitions])
+  }, [transitionTimings])
 
   const findNextTransitionAtTime = useCallback((time: number) => {
     let next: TimelineTransitionTiming | null = null
-    for (const transition of transitions) {
-      const timing = getTimelineTransitionTiming(transition, clips, operationsByClip)
-      if (!timing || timing.end < time) continue
+    for (const timing of transitionTimings) {
+      if (timing.end < time) continue
       if (!next || timing.start < next.start) next = timing
     }
     return next
-  }, [clips, operationsByClip, transitions])
+  }, [transitionTimings])
 
   const findUpcomingVideoCutAtTime = useCallback((
     time: number,
@@ -251,7 +249,7 @@ export function useVideoPlayer() {
   ): TransitionCut | null => {
     const EPS = 0.0005
     let upcoming: TransitionCut | null = null
-    for (const cut of getEligibleTransitionCuts(clips, operationsByClip)) {
+    for (const cut of cuts) {
       if (time < cut.leftRange.start - EPS || time > cut.boundary + EPS) continue
       if (cut.boundary - time > lead) continue
       if (transitions.some((transition) =>
@@ -271,7 +269,7 @@ export function useVideoPlayer() {
       if (!upcoming || cut.boundary < upcoming.boundary) upcoming = cut
     }
     return upcoming
-  }, [clips, operationsByClip, transitions])
+  }, [clips, operationsByClip, transitions, cuts])
 
   const getPlaybackPath = useCallback((clip: TimelineClip): string => {
     return clip.mediaInfo.playbackPath || clip.filePath
@@ -1062,11 +1060,8 @@ export function useVideoPlayer() {
   const onEnded = useCallback((index: VideoBufferIndex = 0) => {
     if (index !== activeVideoBufferRef.current) return
     const boundaryAssignment = transitionVideoBuffersRef.current
-    const assignedTransition = boundaryAssignment
-      ? transitions.find((transition) => transition.id === boundaryAssignment.transitionId)
-      : null
-    const boundaryTransition = assignedTransition
-      ? getTimelineTransitionTiming(assignedTransition, clips, operationsByClip)
+    const boundaryTransition = boundaryAssignment
+      ? transitionTimings.find(({ transition }) => transition.id === boundaryAssignment.transitionId)
       : null
     if (
       boundaryTransition &&
@@ -1115,7 +1110,6 @@ export function useVideoPlayer() {
     }
     syncAudioForTime(target, true)
   }, [
-    clips,
     findClipAtTime,
     findNextClipAfter,
     getClipRange,
@@ -1127,8 +1121,7 @@ export function useVideoPlayer() {
     syncAudioForTime,
     syncTransitionVideoBuffers,
     timelineDuration,
-    operationsByClip,
-    transitions
+    transitionTimings
   ])
 
   // Cleanup on unmount

@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zJay26/zClip/releases/download/v2.10.0/zClip.Setup.2.10.0.exe"><strong>Download for Windows</strong></a>
+  <a href="https://github.com/zJay26/zClip/releases/download/v2.10.1/zClip.Setup.2.10.1.exe"><strong>Download for Windows</strong></a>
   ·
   <a href="#demo">Demo</a>
   ·
@@ -30,7 +30,7 @@
 </p>
 
 > [!WARNING]
-> The Windows installer for `v2.10.0` is not commercially code-signed. Windows may show an “Unknown publisher” or SmartScreen warning. Download only from this repository and verify it with `SHA256SUMS.txt`; see [First launch on Windows](#first-launch-on-windows).
+> The Windows installer for `v2.10.1` is not commercially code-signed. Windows may show an “Unknown publisher” or SmartScreen warning. Download only from this repository and verify it with `SHA256SUMS.txt`; see [First launch on Windows](#first-launch-on-windows).
 
 ## The problems zClip is built for
 
@@ -54,17 +54,17 @@
 
 ## Download
 
-Current version: `2.10.0`. Supported platform: Windows 10/11 x64.
+Current version: `2.10.1`. Supported platform: Windows 10/11 x64.
 
 <p align="center">
-  <a href="https://github.com/zJay26/zClip/releases/download/v2.10.0/zClip.Setup.2.10.0.exe">
+  <a href="https://github.com/zJay26/zClip/releases/download/v2.10.1/zClip.Setup.2.10.1.exe">
     <img src="https://img.shields.io/badge/Download_for_Windows-6D5DFB?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" />
   </a>
 </p>
 
-- [Read the release notes](https://github.com/zJay26/zClip/releases/tag/v2.10.0)
-- [Download SHA-256 checksums](https://github.com/zJay26/zClip/releases/download/v2.10.0/SHA256SUMS.txt)
-- [Check the signing status](https://github.com/zJay26/zClip/releases/download/v2.10.0/SIGNING_STATUS.txt)
+- [Read the release notes](https://github.com/zJay26/zClip/releases/tag/v2.10.1)
+- [Download SHA-256 checksums](https://github.com/zJay26/zClip/releases/download/v2.10.1/SHA256SUMS.txt)
+- [Check the signing status](https://github.com/zJay26/zClip/releases/download/v2.10.1/SIGNING_STATUS.txt)
 
 ## Start editing in three steps
 
@@ -83,7 +83,7 @@ Projects can be saved as `.zclip` files and reopened by double-clicking. Autosav
 - Apply seven transitions and position footage directly in the preview
 - Export the full timeline, selected clips, or a custom range with progress, speed, and ETA
 
-### What is new in v2.10.0
+### What is new in v2.10.1
 
 - Native menus, file pickers and export presets follow the interface language.
 - H.264 exports show the active encoder and fallback status. Eligible single clips can use hardware decoding and encoding. Filtered timelines can opt into hardware decoding while keeping CPU compositing.
@@ -178,7 +178,7 @@ The currently supported release target is Windows 10/11 x64. Other platforms do 
 
 ### Requirements
 
-- Node.js 22.12+
+- Node.js 22.13+ (22.x) or 24+
 - npm 10+
 - Windows 10/11 x64
 

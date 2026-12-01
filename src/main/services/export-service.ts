@@ -27,12 +27,13 @@ import type {
 import { IPC_CHANNELS } from '../../shared/types'
 import {
   compareVideoOverlayOrder,
+  getClipOperations,
   getClipTimelineRange,
   getTimelineDuration,
   getVisibleDurationFromOps
 } from '../../shared/timeline-utils'
-import { getTimelineTransitionTiming } from '../../shared/transition-utils'
-import { getEffectiveTimelineAudioClips } from '../../shared/audio-utils'
+import { getEligibleTransitionCuts, getTimelineTransitionTimings, type TimelineTransitionTiming } from '../../shared/transition-utils'
+import { getEffectiveTimelineAudioClips, groupAudioFadesByClip } from '../../shared/audio-utils'
 import { probe, runFFmpeg, terminateProcess, type FFmpegProgress } from './ffmpeg'
 import { buildFFmpegArgs } from './media-engine'
 import {
@@ -123,7 +124,7 @@ export function resolveOutputSize(
 ): { w: number; h: number } | null {
   const canvas = resolveCanvasSize(videoClips, projectSettings)
   if (!canvas) return null
-  if (!resolution) return canvas
+  if (!resolution) return { w: Math.ceil(canvas.w / 2) * 2, h: Math.ceil(canvas.h / 2) * 2 }
   const aspect = canvas.w / canvas.h
   const targetShortEdge = resolution.h
   const rawWidth = aspect >= 1 ? targetShortEdge * aspect : targetShortEdge
@@ -155,17 +156,14 @@ function getTransformParams(ops: MediaOperation[]): TransformParams {
   }
 }
 
-function getAudioFadesForClip(
-  clip: TimelineClip,
-  operationsByClip: Record<string, MediaOperation[]>,
-  audioFades: AudioFadeSegment[]
+function getAudioFadeDurations(
+  audioFades: AudioFadeSegment[],
+  visibleDuration: number
 ): Array<{ kind: AudioFadeSegment['kind']; start: number; duration: number }> {
-  const range = getClipTimelineRange(clip, operationsByClip)
   return audioFades
-    .filter((fade) => fade.clipId === clip.id)
     .map((fade) => {
-      const start = Math.max(0, Math.min(fade.startOffset, range.visibleDuration))
-      const end = Math.max(start, Math.min(fade.endOffset, range.visibleDuration))
+      const start = Math.max(0, Math.min(fade.startOffset, visibleDuration))
+      const end = Math.max(start, Math.min(fade.endOffset, visibleDuration))
       return { kind: fade.kind, start, duration: end - start }
     })
     .filter((fade) => fade.duration > 0.01)
@@ -173,15 +171,12 @@ function getAudioFadesForClip(
 
 function getVideoTransitionExtension(
   clip: TimelineClip,
-  clips: TimelineClip[],
-  operationsByClip: Record<string, MediaOperation[]>,
-  transitions: TimelineTransition[]
+  timings: TimelineTransitionTiming[]
 ): { startPadding: number; endPadding: number; effectiveStart: number } {
   let startPadding = 0
   let endPadding = 0
-  transitions.forEach((transition) => {
-    const timing = getTimelineTransitionTiming(transition, clips, operationsByClip)
-    if (!timing) return
+  timings.forEach((timing) => {
+    const { transition } = timing
     if (transition.rightClipId === clip.id) {
       startPadding = Math.max(startPadding, timing.boundary - timing.start)
     }
@@ -199,14 +194,11 @@ function getVideoTransitionExtension(
 function addVideoTransitionFilters(
   filters: string[],
   clip: TimelineClip,
-  clips: TimelineClip[],
-  operationsByClip: Record<string, MediaOperation[]>,
-  transitions: TimelineTransition[],
+  timings: TimelineTransitionTiming[],
   effectiveStart: number
 ): void {
-  transitions.forEach((transition) => {
-    const timing = getTimelineTransitionTiming(transition, clips, operationsByClip)
-    if (!timing) return
+  timings.forEach((timing) => {
+    const { transition } = timing
     const localStart = timing.start - effectiveStart
     const localBoundary = timing.boundary - effectiveStart
     const localEnd = timing.end - effectiveStart
@@ -338,7 +330,7 @@ function canUseSequentialVideoFastPath(
   const tolerance = 1 / Math.max(1, resolveProjectFrameRate(clips, projectSettings))
   let expectedStart = 0
   for (const clip of videoClips) {
-    const ops = operationsByClip[clip.id] || []
+    const ops = getClipOperations(clip.id, operationsByClip)
     const fade = ops.find((operation) => operation.type === 'fade' && operation.enabled)
     const fadeParams = fade?.params as FadeParams | undefined
     const hasVisibleFade = Boolean(
@@ -412,32 +404,23 @@ function buildTimelineInputWindows(
 function buildOverlayExpr(
   transform: TransformParams,
   clip: TimelineClip,
-  clips: TimelineClip[],
-  operationsByClip: Record<string, MediaOperation[]>,
-  transitions: TimelineTransition[],
+  timings: TimelineTransitionTiming[],
   outputSize: { w: number; h: number },
-  projectSettings?: ProjectSettings
+  logicalCanvas: { w: number; h: number }
 ): { x: string; y: string } {
-  const logicalCanvas = resolveCanvasSize(
-    clips.filter((item) => item.track === 'video' && item.mediaInfo.hasVideo),
-    projectSettings
-  ) || outputSize
   const x = Math.round((Number.isFinite(transform.x) ? transform.x : 0) * outputSize.w / logicalCanvas.w)
   const y = Math.round((Number.isFinite(transform.y) ? transform.y : 0) * outputSize.h / logicalCanvas.h)
   const baseX = `(W-w)/2${x >= 0 ? `+${x}` : x}`
-  const slide = transitions.find((transition) =>
+  const slide = timings.find(({ transition }) =>
     transition.rightClipId === clip.id && (transition.type === 'slideleft' || transition.type === 'slideright')
   )
   let xExpression = baseX
   if (slide) {
-    const timing = getTimelineTransitionTiming(slide, clips, operationsByClip)
-    if (timing) {
-      const duration = Math.max(0.01, timing.end - timing.start)
-      const progress = `min(max((t-${timing.start.toFixed(3)})/${duration.toFixed(3)},0),1)`
-      xExpression = slide.type === 'slideleft'
-        ? `${baseX}+(1-${progress})*W`
-        : `${baseX}-(1-${progress})*W`
-    }
+    const duration = Math.max(0.01, slide.duration)
+    const progress = `min(max((t-${slide.start.toFixed(3)})/${duration.toFixed(3)},0),1)`
+    xExpression = slide.transition.type === 'slideleft'
+      ? `${baseX}+(1-${progress})*W`
+      : `${baseX}-(1-${progress})*W`
   }
   return {
     x: xExpression,
@@ -467,10 +450,10 @@ export function sliceTimelineForRange(
   const end = Math.max(start, Math.min(range.endTime, timelineDuration))
   const duration = Math.max(0, end - start)
   const nextClips: TimelineClip[] = []
-  const nextOps: Record<string, MediaOperation[]> = {}
+  const nextOps: Record<string, MediaOperation[]> = Object.create(null)
 
   clips.forEach((clip) => {
-    const clipOps = operationsByClip[clip.id] || []
+    const clipOps = getClipOperations(clip.id, operationsByClip)
     const clipRange = getClipTimelineRange(clip, operationsByClip)
     const overlapStart = Math.max(start, clipRange.start)
     const overlapEnd = Math.min(end, clipRange.end)
@@ -861,10 +844,10 @@ export async function startExport(
   // A caller without a clip list can still supply captions, visual edits or
   // a project canvas. Those require the same graph as the timeline editor.
   const settings = exportOptions.projectSettings
-  if (mediaInfo.hasVideo && (subtitles.length || exportOptions.range ||
+  if (exportOptions.range || (mediaInfo.hasVideo && (subtitles.length ||
       (settings && (settings.canvas.preset !== 'source' || settings.frameRate !== undefined)) ||
-      operations.some((op) => op.enabled && (op.type === 'fade' || op.type === 'transform')))) {
-    const clip: TimelineClip = { id: 'source', groupId: 'source', track: 'video', trackIndex: 0,
+      operations.some((op) => op.enabled && (op.type === 'fade' || op.type === 'transform'))))) {
+    const clip: TimelineClip = { id: 'source', groupId: 'source', track: mediaInfo.hasVideo ? 'video' : 'audio', trackIndex: 0,
       filePath: mediaInfo.filePath, mediaInfo, startTime: 0, duration: mediaInfo.duration }
     return startTimelineExport([clip], { [clip.id]: operations }, exportOptions, win, [], [], subtitles, signal)
   }
@@ -1144,10 +1127,19 @@ export function buildTimelineFFmpegArgs(
     args.push('-i', gifPalettePass.palettePath)
     inputCount += 1
   }
-  const overlayOutputSize = outputSize || resolveCanvasSize(
-    clips.filter((clip) => clip.track === 'video' && clip.mediaInfo.hasVideo),
-    projectSettings
-  ) || { w: 1920, h: 1080 }
+  const logicalCanvas = resolveCanvasSize(videoInputs, projectSettings) ?? outputSize ?? { w: 1920, h: 1080 }
+  const overlayOutputSize = outputSize ?? logicalCanvas
+  const timings = transitions.length && !audioOnlyFormat
+    ? getTimelineTransitionTimings(transitions, getEligibleTransitionCuts(videoInputs, operationsByClip))
+    : []
+  const timingsByClip = new Map<string, TimelineTransitionTiming[]>()
+  for (const timing of timings) {
+    for (const id of [timing.left.id, timing.right.id]) {
+      const entries = timingsByClip.get(id)
+      if (entries) entries.push(timing)
+      else timingsByClip.set(id, [timing])
+    }
+  }
   const videoLabels: {
     label: string
     trackIndex: number
@@ -1157,9 +1149,10 @@ export function buildTimelineFFmpegArgs(
     overlayY: string
   }[] = []
   const audioLabels: string[] = []
+  const fadesByClip = groupAudioFadesByClip(audioFades)
 
   inputs.forEach((clip, index) => {
-    const ops = operationsByClip[clip.id] || []
+    const ops = getClipOperations(clip.id, operationsByClip)
     const volume = ops.find((op) => op.type === 'volume' && op.enabled)
     const pitch = ops.find((op) => op.type === 'pitch' && op.enabled)
     const range = getClipTimelineRange(clip, operationsByClip)
@@ -1168,12 +1161,8 @@ export function buildTimelineFFmpegArgs(
 
     if (clip.track === 'video' && clip.mediaInfo.hasVideo && !audioOnlyFormat) {
       const transform = getTransformParams(ops)
-      const transitionExtension = getVideoTransitionExtension(
-        clip,
-        clips,
-        operationsByClip,
-        transitions
-      )
+      const clipTimings = timingsByClip.get(clip.id) ?? []
+      const transitionExtension = getVideoTransitionExtension(clip, clipTimings)
       const vFilters: string[] = []
       const filterTrimStart = Math.max(0, trimStart - inputSeekStart)
       const filterTrimEnd = Math.max(filterTrimStart + 0.001, trimEnd - inputSeekStart)
@@ -1211,9 +1200,7 @@ export function buildTimelineFFmpegArgs(
       addVideoTransitionFilters(
         vFilters,
         clip,
-        clips,
-        operationsByClip,
-        transitions,
+        clipTimings,
         transitionExtension.effectiveStart
       )
       if (!sequentialVideoFastPath) {
@@ -1225,11 +1212,9 @@ export function buildTimelineFFmpegArgs(
       const overlay = buildOverlayExpr(
         transform,
         clip,
-        clips,
-        operationsByClip,
-        transitions,
+        clipTimings,
         overlayOutputSize,
-        projectSettings
+        logicalCanvas
       )
       videoLabels.push({
         label: `v${index}`,
@@ -1253,7 +1238,7 @@ export function buildTimelineFFmpegArgs(
         pitchPercent: pitch ? (pitch.params as PitchParams).percent : undefined,
         sampleRate: clip.mediaInfo.sampleRate
       }))
-      getAudioFadesForClip(clip, operationsByClip, audioFades).forEach((fade) => {
+      getAudioFadeDurations(fadesByClip.get(clip.id) ?? [], range.visibleDuration).forEach((fade) => {
         aFilters.push(`afade=t=${fade.kind}:st=${fade.start.toFixed(3)}:d=${fade.duration.toFixed(3)}`)
       })
 
@@ -1292,10 +1277,10 @@ export function buildTimelineFFmpegArgs(
       end: number
       boundary: number
     }>>()
-    transitions.forEach((transition, transitionIndex) => {
+    timings.forEach((timing, transitionIndex) => {
+      const { transition } = timing
       if (transition.type !== 'fadeblack' && transition.type !== 'fadewhite') return
-      const timing = getTimelineTransitionTiming(transition, clips, operationsByClip)
-      if (!timing || timing.end <= 0 || timing.start >= timelineDuration) return
+      if (timing.end <= 0 || timing.start >= timelineDuration) return
       const start = Math.max(0, timing.start)
       const end = Math.min(timelineDuration, timing.end)
       if (end - start <= 0.02) return
@@ -1372,11 +1357,12 @@ export function buildTimelineFFmpegArgs(
 
   let audioOutLabel = ''
   if (audioLabels.length > 0) {
+    const endFilters = `${audioOnlyFormat ? 'apad,' : ''}atrim=0:${timelineDuration},asetpts=PTS-STARTPTS`
     if (audioLabels.length === 1) {
       audioOutLabel = audioLabels[0]
       if (timelineDuration > 0) {
         filterParts.push(
-          `[${audioOutLabel}]atrim=0:${timelineDuration},asetpts=PTS-STARTPTS[aout]`
+          `[${audioOutLabel}]${endFilters}[aout]`
         )
         audioOutLabel = 'aout'
       }
@@ -1384,7 +1370,7 @@ export function buildTimelineFFmpegArgs(
       const inputsConcat = audioLabels.map((label) => `[${label}]`).join('')
       if (timelineDuration > 0) {
         filterParts.push(
-          `${inputsConcat}amix=inputs=${audioLabels.length}:normalize=0:dropout_transition=0,alimiter=limit=0.95,atrim=0:${timelineDuration},asetpts=PTS-STARTPTS[aout]`
+          `${inputsConcat}amix=inputs=${audioLabels.length}:normalize=0:dropout_transition=0,alimiter=limit=0.95,${endFilters}[aout]`
         )
         audioOutLabel = 'aout'
       } else {
@@ -1405,7 +1391,7 @@ export function buildTimelineFFmpegArgs(
     if (gifFormat && gifPalettePass?.mode === 'generate') {
       args.push('-frames:v', '1', '-c:v', 'png', '-threads', '1', '-update', '1')
     } else if (animatedImageFormat) {
-      args.push('-loop', gifLoop === 'once' ? '1' : '0')
+      args.push('-loop', gifLoop === 'once' ? (gifFormat ? '-1' : '1') : '0')
       if (webpFormat) {
         // Use libwebp for broader FFmpeg compatibility across bundled builds.
         args.push(

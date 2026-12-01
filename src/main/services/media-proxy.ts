@@ -8,7 +8,7 @@ import path from 'path'
 import crypto from 'crypto'
 import type { MediaInfo } from '../../shared/types'
 import { runMediaJob } from './media-job-manager'
-import { scheduleCacheEnforcement, touchCacheFile } from './cache-manager'
+import { ensureCacheFile } from './cache-manager'
 
 const SUPPORTED_VIDEO_CODECS = new Set([
   'h264',
@@ -33,19 +33,8 @@ const SUPPORTED_PIXEL_FORMATS = new Set([
   'yuv420p10le'
 ])
 const SUPPORTED_AUDIO_CODECS = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac', 'pcm_s16le'])
-const proxyPromises = new Map<string, Promise<void>>()
-
-async function isNonEmptyFile(filePath: string): Promise<boolean> {
-  const stat = await fs.promises.stat(filePath).catch(() => null)
-  return Boolean(stat?.isFile() && stat.size > 0)
-}
-
 function hashKey(input: string): string {
   return crypto.createHash('sha1').update(input).digest('hex')
-}
-
-async function ensureDir(dir: string): Promise<void> {
-  await fs.promises.mkdir(dir, { recursive: true })
 }
 
 function needsProxy(filePath: string, info: MediaInfo): boolean {
@@ -76,7 +65,6 @@ export async function ensurePlaybackPath(
 
   const stat = await fs.promises.stat(filePath)
   const cacheDir = path.join(app.getPath('userData'), 'proxy-cache')
-  await ensureDir(cacheDir)
 
   const key = hashKey(
     JSON.stringify({
@@ -90,39 +78,20 @@ export async function ensurePlaybackPath(
   )
   const proxyPath = path.join(cacheDir, `${key}${info.hasVideo ? '.mp4' : '.m4a'}`)
 
-  if (!await isNonEmptyFile(proxyPath)) {
-    let pending = proxyPromises.get(proxyPath)
-    if (!pending) {
-      pending = (async () => {
-        const tempPath = `${proxyPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp${path.extname(proxyPath)}`
-        const args = info.hasVideo
-          ? [
-              '-y', '-i', filePath,
-              '-map', '0:v:0?', '-map', '0:a:0?',
-              '-vf', `scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,fps=${Math.min(60, Math.max(1, info.fps || 30)).toFixed(3)}`,
-              '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '23',
-              '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tempPath
-            ]
-          : [
-              '-y', '-i', filePath, '-vn', '-map', '0:a:0',
-              '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', tempPath
-            ]
-        try {
-          await runMediaJob(`proxy:${proxyPath}`, args)
-          if (!await isNonEmptyFile(tempPath)) throw new Error('生成的播放代理为空')
-          await fs.promises.rename(tempPath, proxyPath)
-        } catch (error) {
-          await fs.promises.unlink(tempPath).catch(() => {})
-          throw error
-        }
-      })()
-      proxyPromises.set(proxyPath, pending)
-      void pending.finally(() => proxyPromises.delete(proxyPath)).catch(() => {})
-    }
-    await pending
-  }
-
-  await touchCacheFile(proxyPath)
-  scheduleCacheEnforcement()
+  await ensureCacheFile(proxyPath, async (tempPath) => {
+    const args = info.hasVideo
+      ? [
+          '-y', '-i', filePath,
+          '-map', '0:v:0?', '-map', '0:a:0?',
+          '-vf', `scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,fps=${Math.min(60, Math.max(1, info.fps || 30)).toFixed(3)}`,
+          '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '23',
+          '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tempPath
+        ]
+      : [
+          '-y', '-i', filePath, '-vn', '-map', '0:a:0',
+          '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', tempPath
+        ]
+    await runMediaJob(`proxy:${proxyPath}`, args)
+  })
   return { playbackPath: proxyPath, isProxy: true }
 }

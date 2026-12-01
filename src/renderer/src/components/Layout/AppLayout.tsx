@@ -145,7 +145,6 @@ const AppLayout: React.FC = () => {
     cutSelectedClips,
     pasteCopiedClips,
     deleteSelectedClips,
-    selectedClipIds,
     undo,
     redo,
     historyPast,
@@ -185,7 +184,6 @@ const AppLayout: React.FC = () => {
     cutSelectedClips: state.cutSelectedClips,
     pasteCopiedClips: state.pasteCopiedClips,
     deleteSelectedClips: state.deleteSelectedClips,
-    selectedClipIds: state.selectedClipIds,
     undo: state.undo,
     redo: state.redo,
     historyPast: state.historyPast,
@@ -213,8 +211,7 @@ const AppLayout: React.FC = () => {
     seekTo,
     step,
     onLoadedMetadata,
-    onEnded,
-    playing
+    onEnded
   } = useVideoPlayer()
   const frameStep = 1 / Math.max(1, projectSettings.frameRate ?? mediaInfo?.fps ?? 30)
 
@@ -486,7 +483,6 @@ const AppLayout: React.FC = () => {
     cutSelectedClips,
     pasteCopiedClips,
     deleteSelectedClips,
-    selectedClipIds,
     undo,
     redo,
     loading,
@@ -647,16 +643,8 @@ const AppLayout: React.FC = () => {
     if (!window.confirm(translate('确定清理代理视频和时间线预览缓存吗？原始素材不会被删除。', 'Clear proxy videos and timeline preview cache? Original media will not be deleted.'))) return
     try {
       setCacheStats(await window.api.clearMediaCaches())
-      useProjectStore.setState((state) => ({
-        clips: state.clips.map((clip) => ({
-          ...clip,
-          mediaInfo: { ...clip.mediaInfo, playbackPath: clip.filePath, playbackIsProxy: false }
-        })),
-        mediaInfo: state.mediaInfo
-          ? { ...state.mediaInfo, playbackPath: state.mediaInfo.filePath, playbackIsProxy: false }
-          : null
-      }))
-      showToast(translate('媒体缓存已清理', 'Media cache cleared'), 'success')
+      useProjectStore.getState().refreshMediaAfterCacheClear()
+      showToast(translate('媒体缓存已清理，当前项目需要的预览将重新生成', 'Media cache cleared. Previews for the open project will be regenerated.'), 'success')
     } catch {
       showToast(translate('缓存清理失败，请稍后重试', 'Could not clear the cache. Try again later.'), 'error')
     }

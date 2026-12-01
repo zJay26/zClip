@@ -17,7 +17,7 @@
 
 ## 在 Windows 上复测
 
-在已应用补丁的仓库根目录运行。使用 Node.js 22.12 或更高版本和 npm 10 或更高版本。正常的 Windows x64 安装流程会准备仓库锁定的 FFmpeg 和 FFprobe。
+在已应用补丁的仓库根目录运行。使用 Node.js 22.13+（22.x）或 24+和 npm 10 或更高版本。正常的 Windows x64 安装流程会准备仓库锁定的 FFmpeg 和 FFprobe。
 
 ```powershell
 npm ci

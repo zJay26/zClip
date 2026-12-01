@@ -7,5 +7,7 @@ export function appendHistory(history: ProjectSnapshot[], snapshot: ProjectSnaps
 }
 
 export function snapshotsEqual(a: ProjectSnapshot, b: ProjectSnapshot): boolean {
-  return JSON.stringify(a) === JSON.stringify(b)
+  return (Object.keys(a) as Array<keyof ProjectSnapshot>).every((key) =>
+    a[key] === b[key] || JSON.stringify(a[key]) === JSON.stringify(b[key])
+  )
 }

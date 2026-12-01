@@ -4,6 +4,11 @@ All notable changes to zClip are documented in this file.
 
 ## [Unreleased]
 
+## [2.10.1] - 2026-12-01
+
+- Preserve clip links, mute settings and transitions during editing, and protect newer edits during asynchronous project operations.
+- Fix media previews, cache rebuilding, audio range and GIF exports. Reduce export setup time for transition-heavy timelines.
+
 ## [2.10.0] - 2026-11-30
 
 - Native menus, file pickers and export presets follow the interface language.

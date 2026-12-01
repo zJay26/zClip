@@ -1,6 +1,6 @@
 {
   "name": "zClip",
-  "version": "2.10.0",
+  "version": "2.10.1",
   "private": true,
   "description": "本地、离线、无订阅的 Windows 视频剪辑器",
   "author": "zJay26",
@@ -14,7 +14,7 @@
   },
   "homepage": "https://github.com/zJay26/zClip#readme",
   "engines": {
-    "node": ">=22.12.0",
+    "node": "^22.13.0 || >=24.0.0",
     "npm": ">=10"
   },
   "main": "./out/main/index.js",
@@ -50,9 +50,7 @@
   "devDependencies": {
     "7zip-bin": "5.2.0",
     "@axe-core/react": "^4.12.1",
-    "@electron-toolkit/preload": "^3.0.1",
     "@electron-toolkit/utils": "^4.0.0",
-    "@rolldown/binding-win32-x64-msvc": "^1.1.5",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@types/react": "^18.3.31",

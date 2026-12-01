@@ -16,13 +16,12 @@ import {
 } from '../../../../shared/timeline-utils'
 import { Badge, Button, IconButton } from '../ui'
 import {
-  getTimelineTransitionTiming
+  getEligibleTransitionCuts, getTimelineTransitionTimings
 } from '../../../../shared/transition-utils'
 import type { TimelineTransitionTiming } from '../../../../shared/transition-utils'
 import type {
   MediaOperation,
   TimelineClip,
-  TimelineTransition,
   TransformParams,
   TransitionEffectType
 } from '../../../../shared/types'
@@ -139,15 +138,12 @@ function buildVideoLayerStyle(
 }
 
 function findActiveTransitionPreview(
-  transitions: TimelineTransition[],
-  clips: TimelineClip[],
-  operationsByClip: Record<string, MediaOperation[]>,
+  timings: TimelineTransitionTiming[],
   currentTime: number
 ): ActiveTransitionPreview | null {
   let active: ActiveTransitionPreview | null = null
-  transitions.forEach((transition) => {
-    const timing = getTimelineTransitionTiming(transition, clips, operationsByClip)
-    if (!timing || currentTime < timing.start || currentTime > timing.end) return
+  timings.forEach((timing) => {
+    if (currentTime < timing.start || currentTime >= timing.end) return
     const progress = clamp01((currentTime - timing.start) / timing.duration)
     if (
       !active ||
@@ -369,9 +365,12 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
   } | null>(null)
 
   const activeVideoClip = getTopmostVideoClipAtTime(clips, operationsByClip, currentTime)
+  const transitionTimings = useMemo(() => transitions.length
+    ? getTimelineTransitionTimings(transitions, getEligibleTransitionCuts(clips, operationsByClip))
+    : [], [clips, operationsByClip, transitions])
   const activeTransitionPreview = useMemo(
-    () => findActiveTransitionPreview(transitions, clips, operationsByClip, currentTime),
-    [clips, currentTime, operationsByClip, transitions]
+    () => findActiveTransitionPreview(transitionTimings, currentTime),
+    [transitionTimings, currentTime]
   )
 
   const previewSourceClip = activeVideoClip ?? activeTransitionPreview?.left ?? null

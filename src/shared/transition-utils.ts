@@ -95,19 +95,10 @@ export function findTransitionCut(
   ) ?? null
 }
 
-export function clampTimelineTransition(
+function clampAtCut(
   transition: TimelineTransition,
-  clips: TimelineClip[],
-  operationsByClip: Record<string, MediaOperation[]>
+  cut: TransitionCut
 ): TimelineTransition | null {
-  const cut = findTransitionCut(
-    clips,
-    operationsByClip,
-    transition.leftClipId,
-    transition.rightClipId
-  )
-  if (!cut) return null
-
   const leftCapacity = cut.boundary - cut.leftRange.start
   const rightCapacity = cut.rightRange.end - cut.boundary
   if (
@@ -139,13 +130,17 @@ export function normalizeTimelineTransitions(
   operationsByClip: Record<string, MediaOperation[]>,
   options?: NormalizeTimelineTransitionOptions
 ): TimelineTransition[] {
+  if (!transitions?.length) return []
+  const cuts = new Map(getEligibleTransitionCuts(clips, operationsByClip).map((cut) => [cut.left.id, cut]))
   const seenIds = new Set<string>()
   const seenPairs = new Set<string>()
   const normalized: TimelineTransition[] = []
 
-  for (const transition of transitions ?? []) {
+  for (const transition of transitions) {
     if (seenIds.has(transition.id)) continue
-    const clamped = clampTimelineTransition(transition, clips, operationsByClip)
+    const cut = cuts.get(transition.leftClipId)
+    if (cut?.right.id !== transition.rightClipId) continue
+    const clamped = clampAtCut(transition, cut)
     if (!clamped) continue
     const pair = `${clamped.leftClipId}\0${clamped.rightClipId}`
     if (seenPairs.has(pair)) continue
@@ -241,10 +236,28 @@ export function getTimelineTransitionTiming(
   clips: TimelineClip[],
   operationsByClip: Record<string, MediaOperation[]>
 ): TimelineTransitionTiming | null {
-  const clamped = clampTimelineTransition(transition, clips, operationsByClip)
+  const cut = findTransitionCut(clips, operationsByClip, transition.leftClipId, transition.rightClipId)
+  return cut ? timingAtCut(transition, cut) : null
+}
+
+export function getTimelineTransitionTimings(
+  transitions: TimelineTransition[],
+  cuts: TransitionCut[]
+): TimelineTransitionTiming[] {
+  const byLeft = new Map(cuts.map((cut) => [cut.left.id, cut]))
+  const timings: TimelineTransitionTiming[] = []
+  for (const transition of transitions) {
+    const cut = byLeft.get(transition.leftClipId)
+    if (cut?.right.id !== transition.rightClipId) continue
+    const timing = timingAtCut(transition, cut)
+    if (timing) timings.push(timing)
+  }
+  return timings
+}
+
+function timingAtCut(transition: TimelineTransition, cut: TransitionCut): TimelineTransitionTiming | null {
+  const clamped = clampAtCut(transition, cut)
   if (!clamped) return null
-  const cut = findTransitionCut(clips, operationsByClip, clamped.leftClipId, clamped.rightClipId)
-  if (!cut) return null
 
   const start = cut.boundary + clamped.startOffset
   const end = cut.boundary + clamped.endOffset
@@ -263,8 +276,8 @@ export function getTimelineTransitionTiming(
 
 /**
  * Keeps both sources continuous with ordinary timeline playback. When a clip
- * has no media handle beyond its edit point, its edge frame is held instead
- * of remapping a whole source segment and jumping at transition entry/exit.
+ * has no media handle beyond its edit point, spread the available source
+ * frames over the transition while preserving its entry and exit frames.
  */
 export function transitionTimelineTimeToMediaTime(
   timing: TimelineTransitionTiming,

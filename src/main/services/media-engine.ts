@@ -127,7 +127,9 @@ export function buildFFmpegArgs(
   const decodeArgs = getHardwareDecodeInputArgs(h264Encoder)
   const canDecode = decodeArgs.length > 0 && options.decodePolicy !== 'software' &&
     ['mp4', 'mov', 'mkv'].includes(options.format) && canDecodeH264Frames(mediaInfo)
-  const canUseDirectHardwareFrames = canDecode && !hasSpeedAdjustment && !options.resolution
+  const padToEven = mediaInfo.hasVideo && !audioOnlyFormat && !animatedImageFormat &&
+    !options.resolution && (mediaInfo.width % 2 !== 0 || mediaInfo.height % 2 !== 0)
+  const canUseDirectHardwareFrames = canDecode && !hasSpeedAdjustment && !options.resolution && !padToEven
   const downloadFrames = canDecode && !canUseDirectHardwareFrames && options.decodePolicy === 'prefer-hardware-decode'
   if (canUseDirectHardwareFrames || downloadFrames) args.push(...decodeArgs)
   if (trim) {
@@ -163,6 +165,8 @@ export function buildFFmpegArgs(
       `pad=${options.resolution.w}:${options.resolution.h}:(ow-iw)/2:(oh-ih)/2`,
       'setsar=1'
     )
+  } else if (padToEven) {
+    vFilters.push('pad=ceil(iw/2)*2:ceil(ih/2)*2')
   }
 
   // --- Build audio filter chain ---
@@ -200,13 +204,13 @@ export function buildFFmpegArgs(
           '-filter_complex',
           `[0:v]${gifFilters.join(',')}[gifvideo];[gifvideo][1:v]paletteuse=${palette.paletteuse}[vout]`
         )
-        args.push('-map', '[vout]', '-loop', options.gifLoop === 'once' ? '1' : '0')
+        args.push('-map', '[vout]', '-loop', options.gifLoop === 'once' ? '-1' : '0')
       } else {
         args.push(
           '-filter_complex',
           `[0:v]${gifFilters.join(',')},split[g0][g1];[g0]palettegen=${palette.palettegen}[pal];[g1][pal]paletteuse=${palette.paletteuse}[vout]`
         )
-        args.push('-map', '[vout]', '-loop', options.gifLoop === 'once' ? '1' : '0')
+        args.push('-map', '[vout]', '-loop', options.gifLoop === 'once' ? '-1' : '0')
       }
     } else if (webpFormat) {
       const webpFps = resolveAnimatedImageFps([mediaInfo.fps], options.animatedFps)

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'fs/promises'
 import os from 'os'
 import path from 'path'
-import { createLocalMediaResponse, parseByteRange } from './local-media-response'
+import { createLocalMediaResponse, getLocalMediaOrigins, parseByteRange } from './local-media-response'
 
 describe('parseByteRange', () => {
   it('returns null when no range was requested', () => {
@@ -27,6 +27,11 @@ describe('parseByteRange', () => {
 })
 
 describe('createLocalMediaResponse', () => {
+  it('includes the Chromium app origin in production and the Vite origin in development', () => {
+    expect(Array.from(getLocalMediaOrigins())).toEqual(['null', 'zclip-app://app'])
+    expect(getLocalMediaOrigins('http://localhost:5173/index.html')).toContain('http://localhost:5173')
+  })
+
   it('serves bounded ranges with hardened content headers', async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), 'zclip-media-response-'))
     const filePath = path.join(directory, 'sample.mp4')

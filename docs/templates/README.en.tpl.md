@@ -178,7 +178,7 @@ The currently supported release target is Windows 10/11 x64. Other platforms do 
 
 ### Requirements
 
-- Node.js 22.12+
+- Node.js 22.13+ (22.x) or 24+
 - npm 10+
 - Windows 10/11 x64
 

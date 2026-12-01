@@ -11,9 +11,6 @@ import type {
   MediaInfo,
   MediaOperation,
   TrimParams,
-  SpeedParams,
-  VolumeParams,
-  PitchParams,
   TransformParams,
   FadeParams,
   ProjectData,
@@ -23,6 +20,7 @@ import type {
   TransitionEffectType
 } from '../../../shared/types'
 import {
+  getClipOperations,
   getClipTimelineRange,
   getSpeedRate,
   timelineTimeToMediaTime
@@ -126,6 +124,16 @@ function getClipRangeById(
   const clip = clips.find((item) => item.id === clipId)
   if (!clip) return null
   return { clip, range: getClipTimelineRange(clip, operationsByClip) }
+}
+
+function expandLinkedClipIds(ids: string[], clips: TimelineClip[], linkedGroups: Record<string, boolean>): Set<string> {
+  const expanded = new Set(ids)
+  const groups = new Set(clips.filter((clip) => expanded.has(clip.id) && linkedGroups[clip.groupId] !== false)
+    .map((clip) => clip.groupId))
+  for (const clip of clips) {
+    if (groups.has(clip.groupId)) expanded.add(clip.id)
+  }
+  return expanded
 }
 
 function disableEmbeddedAudioForRemovedAudioClips(
@@ -274,8 +282,8 @@ function normalizeProjectSettings(settings?: ProjectSettings): ProjectSettings {
     canvas: {
       ...defaults.canvas,
       ...(settings?.canvas || {}),
-      width: Math.max(16, Math.round(settings?.canvas?.width || defaults.canvas.width)),
-      height: Math.max(16, Math.round(settings?.canvas?.height || defaults.canvas.height)),
+      width: Math.round(clampNumber(settings?.canvas?.width ?? defaults.canvas.width, 16, 16_384)),
+      height: Math.round(clampNumber(settings?.canvas?.height ?? defaults.canvas.height, 16, 16_384)),
       backgroundColor: settings?.canvas?.backgroundColor || defaults.canvas.backgroundColor
     }
   }
@@ -286,10 +294,13 @@ function normalizeOperationsForClip(
   operations?: MediaOperation[]
 ): MediaOperation[] {
   const defaults = createDefaultOperations(clip.duration)
-  if (!operations || operations.length === 0) return defaults
+  const bounds = getClipTrimBounds(clip)
   return defaults.map((defaultOp) => {
-    const existing = operations.find((op) => op.type === defaultOp.type)
-    return existing || defaultOp
+    const existing = operations?.find((op) => op.type === defaultOp.type)
+    if (existing) return existing
+    return defaultOp.type === 'trim'
+      ? { ...defaultOp, params: { startTime: bounds.min, endTime: bounds.max } }
+      : defaultOp
   })
 }
 
@@ -300,11 +311,11 @@ function normalizeProjectData(data: ProjectData): ProjectData {
     ...clip,
     trackIndex: Math.max(0, Math.min(clip.trackIndex, (clip.track === 'video' ? videoTrackCount : audioTrackCount) - 1))
   }))
-  const operationsByClip: Record<string, MediaOperation[]> = {}
+  const operationsByClip: Record<string, MediaOperation[]> = Object.create(null)
   clips.forEach((clip) => {
     operationsByClip[clip.id] = normalizeOperationsForClip(
       clip,
-      data.operationsByClip?.[clip.id]
+      getClipOperations(clip.id, data.operationsByClip)
     )
   })
   return {
@@ -331,7 +342,7 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
   ): void => {
     baseSet((state) => {
       const rawPatch = typeof update === 'function' ? update(state) : update
-      if (!rawPatch || typeof rawPatch !== 'object') return rawPatch
+      if (rawPatch === state || !rawPatch || typeof rawPatch !== 'object') return rawPatch
       let patch = Object.prototype.hasOwnProperty.call(rawPatch, 'transitions') &&
         !Object.prototype.hasOwnProperty.call(rawPatch, 'selectedTransitionId') &&
         state.selectedTransitionId &&
@@ -340,11 +351,10 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
         )
         ? { ...rawPatch, selectedTransitionId: null }
         : rawPatch
-      const removedInvalidTransition = Object.prototype.hasOwnProperty.call(rawPatch, 'transitions') &&
-        !Object.prototype.hasOwnProperty.call(rawPatch, 'selectedTransitionId') &&
-        state.transitions.some((transition) =>
-          !(rawPatch.transitions as TimelineTransition[] | undefined)?.some((item) => item.id === transition.id)
-        )
+      const nextIds = rawPatch.transitions && rawPatch.transitions !== state.transitions &&
+        !Object.prototype.hasOwnProperty.call(rawPatch, 'selectedTransitionId') && state.transitions.length
+        ? new Set(rawPatch.transitions.map((item) => item.id)) : null
+      const removedInvalidTransition = nextIds && state.transitions.some((item) => !nextIds.has(item.id))
       if (removedInvalidTransition && !Object.prototype.hasOwnProperty.call(rawPatch, 'toast')) {
         cancelToastTimer()
         patch = {
@@ -362,6 +372,10 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
           toastTimer = null
         }, 3200)
       }
+      if (patch.clips && state.missingMediaPaths.length && !patch.missingMediaPaths) {
+        const paths = new Set(patch.clips.map((clip) => clip.filePath))
+        patch = { ...patch, missingMediaPaths: state.missingMediaPaths.filter((filePath) => paths.has(filePath)) }
+      }
       if (Object.prototype.hasOwnProperty.call(patch, 'projectDirty')) {
         return patch
       }
@@ -376,6 +390,81 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
 
   let documentGeneration = 0
   const persistProject = createProjectSaver(get, set, () => documentGeneration)
+
+  function changeTrackCount(track: TimelineClip['track'], delta: 1 | -1): void {
+    set((state) => {
+      const key = track === 'video' ? 'videoTrackCount' : 'audioTrackCount'
+      const count = clampNumber(state[key] + delta, 1, 16)
+      if (count === state[key]) return state
+      const history = { historyPast: appendHistory(state.historyPast, takeSnapshot(state)), historyFuture: [] }
+      const displaced = state.clips.filter((clip) => clip.track === track && clip.trackIndex >= count)
+      if (!displaced.length) return { ...history, [key]: count }
+      const ids = new Set(displaced.map((clip) => clip.id))
+      const clips = resolveClipOverlaps(
+        state.clips.map((clip) => ids.has(clip.id) ? { ...clip, trackIndex: count - 1 } : clip),
+        state.operationsByClip, ids, state.linkedGroups
+      )
+      const timelineDuration = getTimelineDuration(clips, state.operationsByClip)
+      return {
+        ...history, [key]: count, clips, timelineDuration,
+        transitions: normalizeTransitions(state.transitions, clips, state.operationsByClip),
+        currentTime: clampTimelineTime(state.currentTime, timelineDuration)
+      }
+    })
+  }
+
+  let openRequest = 0
+
+  async function preparePlaybackForPath(filePath: string, generation: number): Promise<boolean> {
+    if (documentGeneration !== generation) return false
+    const revision = get().mediaCacheRevision
+    const playback = await window.api.preparePlayback(filePath).catch(() => ({ success: false }))
+    if (documentGeneration !== generation || revision !== get().mediaCacheRevision) return false
+    set((state) => {
+      if (!state.clips.some((clip) => clip.filePath === filePath)) return state
+      return {
+        clips: state.clips.map((clip) => clip.filePath === filePath
+          ? { ...clip, mediaInfo: applyPlaybackResult(clip.mediaInfo, filePath, playback) }
+          : clip),
+        mediaInfo: state.mediaInfo?.filePath === filePath
+          ? applyPlaybackResult(state.mediaInfo, filePath, playback) : state.mediaInfo,
+        projectDirty: state.projectDirty
+      }
+    })
+    return playback.success
+  }
+
+  async function hydrateProject(data: ProjectData) {
+    const paths = Array.from(new Set(data.clips.map((clip) => clip.filePath)))
+    const refreshed = new Map<string, MediaInfo>()
+    await mapWithConcurrency(paths, 3, async (filePath) => {
+      const result = await window.api.getMediaInfo(filePath).catch(() => null)
+      if (result?.success && result.data) refreshed.set(filePath, result.data)
+    })
+    // Keep the last usable metadata for every clip sharing an unavailable source.
+    // A replaced file may still probe successfully but have lost a required stream.
+    for (const clip of data.clips) {
+      const info = refreshed.get(clip.filePath)
+      if (!info) continue
+      const end = getClipTimelineRange(clip, data.operationsByClip).trimEnd
+      if (!(clip.track === 'video' ? info.hasVideo : info.hasAudio) || end > info.duration + 0.001) {
+        refreshed.delete(clip.filePath)
+      }
+    }
+    return {
+      project: { ...data, clips: data.clips.map((clip) => ({
+        ...clip, mediaInfo: refreshed.get(clip.filePath) ?? clip.mediaInfo
+      })) },
+      available: Array.from(refreshed.keys()),
+      missing: paths.filter((filePath) => !refreshed.has(filePath))
+    }
+  }
+
+  function preparePlaybackFiles(paths: string[]): void {
+    const generation = documentGeneration
+    void mapWithConcurrency(paths, 2, (filePath) => preparePlaybackForPath(filePath, generation))
+      .catch((error) => console.warn('Could not prepare playback:', error))
+  }
 
   const applyTransitionToCut = (type: TransitionEffectType, requestedCut: TransitionCut): boolean => {
     let appliedId: string | null = null
@@ -474,6 +563,21 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
   videoTrackCount: 2,
   audioTrackCount: 2,
   projectSettings: createDefaultProjectSettings(),
+  mediaCacheRevision: 0,
+  refreshMediaAfterCacheClear: () => {
+    const state = get()
+    const resetPlayback = (info: MediaInfo): MediaInfo => ({
+      ...info, playbackPath: info.filePath, playbackIsProxy: false, playbackProxyFailed: false
+    })
+    set({
+      mediaCacheRevision: state.mediaCacheRevision + 1,
+      clips: state.clips.map((clip) => ({ ...clip, mediaInfo: resetPlayback(clip.mediaInfo) })),
+      mediaInfo: state.mediaInfo && resetPlayback(state.mediaInfo),
+      projectDirty: state.projectDirty
+    })
+    const missing = new Set(state.missingMediaPaths)
+    preparePlaybackFiles(Array.from(new Set(state.clips.map((clip) => clip.filePath))).filter((path) => !missing.has(path)))
+  },
   projectFilePath: null,
   projectDirty: false,
   documentRevision: 0,
@@ -495,9 +599,10 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
   toast: null,
 
   openFiles: async () => {
+    const generation = documentGeneration
     try {
       const filePaths = await window.api.openFiles()
-      if (!filePaths || filePaths.length === 0) return
+      if (generation !== documentGeneration || !filePaths?.length) return
       await get().loadFiles(filePaths)
     } catch (err) {
       set({
@@ -508,11 +613,22 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
   },
 
   loadFiles: (filePaths: string[]) => {
+    const generation = documentGeneration
     const requestedPaths = [...filePaths]
     const task = importQueue.catch(() => undefined).then(async () => {
-      const stateBeforeImport = get()
+      if (generation !== documentGeneration || !requestedPaths.length) return
       set({ loading: true, error: null })
       try {
+        const probed = await mapWithConcurrency(requestedPaths, 3, async (filePath) => ({
+          filePath,
+          result: await window.api.getMediaInfo(filePath).catch((error: unknown) => ({
+            success: false, data: undefined, error: error instanceof Error ? error.message : String(error)
+          }))
+        }))
+        const failures = probed.filter(({ result }) => !result.success || !result.data)
+
+        if (generation !== documentGeneration) return
+        const stateBeforeImport = get()
         const existingClips = stateBeforeImport.clips
         let timelineEnd = getTimelineDuration(existingClips, stateBeforeImport.operationsByClip)
         const { videoTrackCount, audioTrackCount } = stateBeforeImport
@@ -521,12 +637,6 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
         const newClips: TimelineClip[] = []
         const newOperationsByClip: Record<string, MediaOperation[]> = {}
         const newLinkedGroups: Record<string, boolean> = {}
-
-        const probed = await mapWithConcurrency(requestedPaths, 3, async (filePath) => ({
-          filePath,
-          result: await window.api.getMediaInfo(filePath)
-        }))
-        const failures = probed.filter(({ result }) => !result.success || !result.data)
 
         for (const { filePath, result } of probed) {
           if (!result.success || !result.data) continue
@@ -579,7 +689,8 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
 
         const mergedClips = [...existingClips, ...newClips]
         if (newClips.length === 0) {
-          set({ loading: false, error: null })
+          const detail = failures[0]?.result.error
+          set({ loading: false, error: detail || translate('没有可导入的媒体文件', 'No media files could be imported') })
           return
         }
 
@@ -625,21 +736,9 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
         }
 
         const importedPaths = Array.from(new Set(newClips.map((clip) => clip.filePath)))
-        void Promise.all(importedPaths.map(async (filePath) => {
-          const playback = await window.api.preparePlayback(filePath).catch(() => ({ success: false }))
-          set((state) => {
-            return {
-              clips: state.clips.map((clip) => clip.filePath === filePath
-                ? { ...clip, mediaInfo: applyPlaybackResult(clip.mediaInfo, filePath, playback) }
-                : clip),
-              mediaInfo: state.mediaInfo?.filePath === filePath
-                ? applyPlaybackResult(state.mediaInfo, filePath, playback)
-                : state.mediaInfo,
-              projectDirty: state.projectDirty
-            }
-          })
-        })).catch(() => {})
+        preparePlaybackFiles(importedPaths)
       } catch (err) {
+        if (generation !== documentGeneration) return
         set({
           error: err instanceof Error ? err.message : 'Failed to load files',
           loading: false
@@ -650,44 +749,12 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
     return task
   },
 
-  openFile: async () => {
-    try {
-      const filePath = await window.api.openFile()
-      if (!filePath) return
-      await get().loadFile(filePath)
-    } catch (err) {
-      set({
-        error: err instanceof Error ? err.message : 'Failed to open file',
-        loading: false
-      })
-    }
-  },
-
-  loadFile: async (filePath: string) => {
-    await get().loadFiles([filePath])
-  },
-
   selectClip: (clipId, mode = 'single') => {
     const { clips, operationsByClip, selectedClipIds, lastSelectedClipId, linkedGroups } = get()
     const clip = getSelectedClip(clips, clipId)
     if (!clip) return
 
-    const clipOperations =
-      operationsByClip[clipId] || createDefaultOperations(clip.duration)
-
-    const expandLinked = (ids: string[]): string[] => {
-      const expanded = new Set(ids)
-      ids.forEach((id) => {
-        const base = clips.find((c) => c.id === id)
-        if (!base) return
-        const isLinked = linkedGroups[base.groupId] !== false
-        if (!isLinked) return
-        clips.forEach((c) => {
-          if (c.groupId === base.groupId) expanded.add(c.id)
-        })
-      })
-      return Array.from(expanded)
-    }
+    const expandLinked = (ids: string[]) => Array.from(expandLinkedClipIds(ids, clips, linkedGroups))
 
     let nextSelectedIds = selectedClipIds
     if (mode === 'single') {
@@ -717,23 +784,23 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       }
     }
 
+    const primary = nextSelectedIds.includes(clipId) ? clip : getSelectedClip(clips, nextSelectedIds[nextSelectedIds.length - 1])
+    if (!primary) return
+    const clipOperations = operationsByClip[primary.id] ?? createDefaultOperations(primary.duration)
     set({
       selectedTransitionId: null,
-      selectedClipId: clipId,
+      selectedClipId: primary.id,
       selectedClipIds: nextSelectedIds,
-      lastSelectedClipId: clipId,
-      sourceFile: clip.filePath,
-      mediaInfo: clip.mediaInfo,
-      duration: clip.duration,
+      lastSelectedClipId: primary.id,
+      sourceFile: primary.filePath,
+      mediaInfo: primary.mediaInfo,
+      duration: primary.duration,
       operations: clipOperations,
-      operationsByClip: {
-        ...operationsByClip,
-        [clipId]: clipOperations
-      },
+      operationsByClip: operationsByClip[primary.id] ? operationsByClip : { ...operationsByClip, [primary.id]: clipOperations },
       projectDirty: get().projectDirty
     })
 
-    setDocumentTitle(clip.filePath, clips.length)
+    setDocumentTitle(primary.filePath, clips.length)
   },
 
   selectTransition: (transitionId) => {
@@ -746,68 +813,10 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
     })
   },
 
-  addVideoTrack: () =>
-    set((state) => ({ videoTrackCount: Math.min(state.videoTrackCount + 1, 16) })),
-  removeVideoTrack: () =>
-    set((state) => {
-      const nextCount = Math.max(state.videoTrackCount - 1, 1)
-      if (nextCount === state.videoTrackCount) return state
-      const movedIds = new Set(
-        state.clips
-          .filter((clip) => clip.track === 'video' && clip.trackIndex >= nextCount)
-          .map((clip) => clip.id)
-      )
-      const updatedClips = state.clips.map((clip) =>
-        clip.track === 'video' && clip.trackIndex >= nextCount
-          ? { ...clip, trackIndex: nextCount - 1 }
-          : clip
-      )
-      const resolvedClips = resolveClipOverlaps(
-        updatedClips,
-        state.operationsByClip,
-        movedIds,
-        state.linkedGroups
-      )
-      const timelineDuration = getTimelineDuration(resolvedClips, state.operationsByClip)
-      return {
-        videoTrackCount: nextCount,
-        clips: resolvedClips,
-        transitions: normalizeTransitions(state.transitions, resolvedClips, state.operationsByClip),
-        timelineDuration,
-        currentTime: clampTimelineTime(state.currentTime, timelineDuration)
-      }
-    }),
-  addAudioTrack: () =>
-    set((state) => ({ audioTrackCount: Math.min(state.audioTrackCount + 1, 16) })),
-  removeAudioTrack: () =>
-    set((state) => {
-      const nextCount = Math.max(state.audioTrackCount - 1, 1)
-      if (nextCount === state.audioTrackCount) return state
-      const movedIds = new Set(
-        state.clips
-          .filter((clip) => clip.track === 'audio' && clip.trackIndex >= nextCount)
-          .map((clip) => clip.id)
-      )
-      const updatedClips = state.clips.map((clip) =>
-        clip.track === 'audio' && clip.trackIndex >= nextCount
-          ? { ...clip, trackIndex: nextCount - 1 }
-          : clip
-      )
-      const resolvedClips = resolveClipOverlaps(
-        updatedClips,
-        state.operationsByClip,
-        movedIds,
-        state.linkedGroups
-      )
-      const timelineDuration = getTimelineDuration(resolvedClips, state.operationsByClip)
-      return {
-        audioTrackCount: nextCount,
-        clips: resolvedClips,
-        audioFades: normalizeAudioFades(state.audioFades, resolvedClips, state.operationsByClip),
-        timelineDuration,
-        currentTime: clampTimelineTime(state.currentTime, timelineDuration)
-      }
-    }),
+  addVideoTrack: () => changeTrackCount('video', 1),
+  removeVideoTrack: () => changeTrackCount('video', -1),
+  addAudioTrack: () => changeTrackCount('audio', 1),
+  removeAudioTrack: () => changeTrackCount('audio', -1),
 
   moveClip: (clipId, patch, options) =>
     set((state) => {
@@ -991,33 +1000,23 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
         const trim = getClipTrimValues(clip, operationsByClip)
 
         // Clip A: original clip, trimEnd = localSplitTime
-        const opsA = (operationsByClip[clip.id] || createDefaultOperations(clip.duration)).map((op) =>
-          op.type === 'trim'
-            ? { ...op, params: { startTime: trim.trimStart, endTime: localSplitTime } as TrimParams }
-            : { ...op, id: uid() }
-        )
-        // Fix: keep original id for trim op in clip A
-        const fixedOpsA = opsA.map((op, i) => {
-          const orig = operationsByClip[clip.id]?.[i]
-          return op.type === 'trim' ? { ...op, id: orig?.id || uid() } : op
-        })
+        const sourceOps = operationsByClip[clip.id] || createDefaultOperations(clip.duration)
+        const opsA = sourceOps.map((op) => op.type === 'trim'
+          ? { ...op, params: { startTime: trim.trimStart, endTime: localSplitTime } }
+          : op)
 
         // Clip B: new clip
         const clipBId = uid()
         const clipB: TimelineClip = {
+          ...clip,
           id: clipBId,
           groupId: groups.groupB,
-          filePath: clip.filePath,
           startTime: currentTime,
-          duration: clip.duration,
           trimBoundStart: localSplitTime,
-          trimBoundEnd: clipBounds.max,
-          track: clip.track,
-          trackIndex: clip.trackIndex,
-          mediaInfo: clip.mediaInfo
+          trimBoundEnd: clipBounds.max
         }
 
-        const opsB = (operationsByClip[clip.id] || createDefaultOperations(clip.duration)).map((op) => ({
+        const opsB = sourceOps.map((op) => ({
           ...op,
           id: uid(),
           ...(op.type === 'trim'
@@ -1035,10 +1034,10 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
         newClips.splice(clipIndex + 1, 0, clipB)
         splitTailIdBySource.set(clip.id, clipBId)
 
-        newOpsByClip[clip.id] = fixedOpsA
+        newOpsByClip[clip.id] = opsA
         newOpsByClip[clipBId] = opsB
-        newLinkedGroups[groups.groupA] = true
-        newLinkedGroups[groups.groupB] = true
+        newLinkedGroups[groups.groupA] = state.linkedGroups[clip.groupId] !== false
+        newLinkedGroups[groups.groupB] = state.linkedGroups[clip.groupId] !== false
         activeClipIds.add(clip.id)
         activeClipIds.add(clipBId)
       }
@@ -1049,7 +1048,16 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
         activeClipIds,
         newLinkedGroups
       )
-      const splitSourceIds = new Set(clipsToSplit.map((clip) => clip.id))
+      const splitOffsets = new Map(clipsToSplit.map((clip) => [clip.id, currentTime - clip.startTime]))
+      const splitFades = state.audioFades.flatMap((fade) => {
+        const split = splitOffsets.get(fade.clipId)
+        if (split === undefined || fade.endOffset <= split) return [fade]
+        if (fade.startOffset >= split) return [{ ...fade, clipId: splitTailIdBySource.get(fade.clipId)!,
+          startOffset: fade.startOffset - split, endOffset: fade.endOffset - split }]
+        // A segment crossing the razor cannot retain its original gain curve
+        // on two independent clips without a partial-gain fade representation.
+        return []
+      })
       const remappedTransitions = state.transitions.map((transition) => ({
         ...transition,
         // A transition attached to the split clip's outgoing edge follows the
@@ -1059,7 +1067,7 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       return {
         clips: resolvedClips,
         transitions: normalizeTransitions(remappedTransitions, resolvedClips, newOpsByClip),
-        audioFades: state.audioFades.filter((item) => !splitSourceIds.has(item.clipId)),
+        audioFades: splitFades,
         operationsByClip: newOpsByClip,
         operations: state.selectedClipId ? (newOpsByClip[state.selectedClipId] || state.operations) : state.operations,
         timelineDuration: getTimelineDuration(resolvedClips, newOpsByClip),
@@ -1074,15 +1082,15 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       if (state.selectedClipIds.length === 0) {
         return state
       }
-      const selectedIdSet = new Set(state.selectedClipIds)
+      const selectedIdSet = expandLinkedClipIds(state.selectedClipIds, state.clips, state.linkedGroups)
       const selectedClips = state.clips.filter((clip) => selectedIdSet.has(clip.id))
       if (selectedClips.length === 0) {
         return state
       }
       const minStartTime = Math.min(...selectedClips.map((clip) => clip.startTime))
       const copiedClips = structuredClone(selectedClips)
-      const copiedOps: Record<string, MediaOperation[]> = {}
-      const copiedLinkedGroups: Record<string, boolean> = {}
+      const copiedOps: Record<string, MediaOperation[]> = Object.create(null)
+      const copiedLinkedGroups: Record<string, boolean> = Object.create(null)
       copiedClips.forEach((clip) => {
         copiedOps[clip.id] = structuredClone(
           state.operationsByClip[clip.id] || createDefaultOperations(clip.duration)
@@ -1209,6 +1217,8 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
 
   mergeSelectedClips: async () => {
     const state = get()
+    if (state.exporting || state.merging) return
+    const generation = documentGeneration
     const mergeSelection = getMergeSelectionMeta(state.clips, state.selectedClipIds)
     if (!mergeSelection.canMerge) {
       get().showToast(mergeSelection.disabledReason || translate('当前选区不可合并', 'The current selection cannot be merged'), 'info')
@@ -1224,7 +1234,7 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       ...clip,
       startTime: Math.max(0, clip.startTime - minStart)
     }))
-    const normalizedOpsByClip: Record<string, MediaOperation[]> = {}
+    const normalizedOpsByClip: Record<string, MediaOperation[]> = Object.create(null)
     normalizedClips.forEach((clip) => {
       normalizedOpsByClip[clip.id] = state.operationsByClip[clip.id] || createDefaultOperations(clip.duration)
     })
@@ -1244,16 +1254,19 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
     const outputFormat = hasVideoSelection ? 'mp4' : 'wav'
     const outputName = `zclip_merge_${mergeOutputSequence}`
     const suggestedPath = `${baseDir}${sep}${outputName}.${outputFormat}`
-    const outputPath = await window.api.showSaveDialog(suggestedPath)
-    if (!outputPath) return
-    mergeOutputSequence += 1
-
     set({ exporting: true, exportProgress: null, merging: true })
     try {
+      const outputPath = await window.api.showSaveDialog(suggestedPath)
+      if (!outputPath || generation !== documentGeneration) return
+      mergeOutputSequence += 1
       const exportResult = await window.api.startExport({
         clips: normalizedClips,
         operationsByClip: normalizedOpsByClip,
+        transitions: state.transitions.filter((item) => selectedIdSet.has(item.leftClipId) && selectedIdSet.has(item.rightClipId)),
+        audioFades: state.audioFades.filter((item) => selectedIdSet.has(item.clipId)),
+        otherSourcePaths: Array.from(new Set(state.clips.filter((clip) => !selectedIdSet.has(clip.id)).map((clip) => clip.filePath))),
         exportOptions: {
+          projectSettings: state.projectSettings,
           format: outputFormat,
           resolution: 'original',
           quality: 'high',
@@ -1270,12 +1283,13 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       }
       const mergedInfo = infoResult.data
 
+      if (generation !== documentGeneration) return
       const latest = get()
-      const unchangedSelection =
+      const unchangedSelection = latest.documentRevision === state.documentRevision &&
         latest.selectedClipIds.length === state.selectedClipIds.length &&
         latest.selectedClipIds.every((id) => selectedIdSet.has(id))
       if (!unchangedSelection) {
-        get().showToast(translate('合并期间选区已变化，结果文件已生成但未自动替换', 'The selection changed during the merge. The result was created but not inserted automatically.'), 'info')
+        get().showToast(translate('合并期间项目或选区已变化，结果文件已生成但未自动替换', 'The project or selection changed during the merge. The result was created but not inserted automatically.'), 'info')
         return
       }
 
@@ -1350,12 +1364,19 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       const nextCurrentTime = selectedClip
         ? clampTimelineTime(selectedClip.startTime, nextTimelineDuration)
         : clampTimelineTime(latest.currentTime, nextTimelineDuration)
+      const mergedVideo = createdClips.find((clip) => clip.track === 'video')
+      const remainingTransitions = latest.transitions.flatMap((item) => {
+        const left = selectedIdSet.has(item.leftClipId)
+        const right = selectedIdSet.has(item.rightClipId)
+        if (!left && !right) return [item]
+        if ((left && right) || !mergedVideo) return []
+        return [{ ...item, leftClipId: left ? mergedVideo.id : item.leftClipId,
+          rightClipId: right ? mergedVideo.id : item.rightClipId }]
+      })
 
       set({
         clips: resolvedClips,
-        transitions: latest.transitions.filter(
-          (item) => !selectedIdSet.has(item.leftClipId) && !selectedIdSet.has(item.rightClipId)
-        ),
+        transitions: normalizeTransitions(remainingTransitions, resolvedClips, newOpsByClip),
         audioFades: latest.audioFades.filter((item) => !selectedIdSet.has(item.clipId)),
         operationsByClip: newOpsByClip,
         selectedTransitionId: null,
@@ -1375,54 +1396,13 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       setDocumentTitle(selectedClip?.filePath ?? null, resolvedClips.length)
       get().showToast(translate('合并完成', 'Merge complete'), 'success')
     } catch (error) {
+      if (generation !== documentGeneration) return
       const message = error instanceof Error ? error.message : translate('片段合并失败', 'Clip merge failed')
       get().showToast(translate(`片段合并失败：${message}`, `Clip merge failed: ${message}`), 'error')
     } finally {
       set({ exporting: false, exportProgress: null, merging: false })
     }
   },
-
-  deleteClip: (clipId) =>
-    set((state) => {
-      if (!state.clips.some((clip) => clip.id === clipId)) return state
-      const historyPast = appendHistory(state.historyPast, takeSnapshot(state))
-      const updatedClips = disableEmbeddedAudioForRemovedAudioClips(
-        state.clips,
-        state.clips.filter((c) => c.id !== clipId),
-        new Set([clipId])
-      )
-      const newOpsByClip = { ...state.operationsByClip }
-      delete newOpsByClip[clipId]
-      const resolvedClips = resolveClipOverlaps(updatedClips, newOpsByClip, new Set(), state.linkedGroups)
-
-      const needNewSelection = state.selectedClipId === clipId
-      const nextSelectedId = needNewSelection
-        ? (resolvedClips[0]?.id ?? null)
-        : state.selectedClipId
-      const nextClip = resolvedClips.find((c) => c.id === nextSelectedId) ?? null
-      const nextSelectedIds = state.selectedClipIds.filter((id) => id !== clipId)
-
-      return {
-        clips: resolvedClips,
-        transitions: state.transitions.filter(
-          (item) => item.leftClipId !== clipId && item.rightClipId !== clipId
-        ),
-        audioFades: state.audioFades.filter((item) => item.clipId !== clipId),
-        operationsByClip: newOpsByClip,
-        selectedClipId: nextSelectedId,
-        selectedClipIds: nextSelectedIds.length > 0 ? nextSelectedIds : nextSelectedId ? [nextSelectedId] : [],
-        lastSelectedClipId: nextSelectedId,
-        sourceFile: nextClip?.filePath ?? null,
-        mediaInfo: nextClip?.mediaInfo ?? null,
-        duration: nextClip?.duration ?? 0,
-        operations: nextSelectedId ? (newOpsByClip[nextSelectedId] || []) : [],
-        timelineDuration: getTimelineDuration(resolvedClips, newOpsByClip),
-        currentTime: Math.min(state.currentTime, getTimelineDuration(resolvedClips, newOpsByClip)),
-        playing: false,
-        historyPast,
-        historyFuture: []
-      }
-    }),
 
   selectAllClips: () => set((state) => {
     if (state.clips.length === 0) return state
@@ -1460,13 +1440,7 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
     set((state) => {
       if (state.selectedClipIds.length === 0) return state
       const historyPast = appendHistory(state.historyPast, takeSnapshot(state))
-      const removeSet = new Set(state.selectedClipIds)
-      const removedGroups = new Set(state.clips.filter((clip) =>
-        removeSet.has(clip.id) && state.linkedGroups[clip.groupId] !== false
-      ).map((clip) => clip.groupId))
-      state.clips.forEach((clip) => {
-        if (removedGroups.has(clip.groupId)) removeSet.add(clip.id)
-      })
+      const removeSet = expandLinkedClipIds(state.selectedClipIds, state.clips, state.linkedGroups)
       const updatedClips = disableEmbeddedAudioForRemovedAudioClips(
         state.clips,
         state.clips.filter((c) => !removeSet.has(c.id)),
@@ -1513,43 +1487,6 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       currentTime: Math.max(0, Math.min(time, state.timelineDuration))
     })),
   setPlaying: (playing) => set({ playing }),
-  setClipDuration: (clipId, duration) => {
-    const { clips, operationsByClip, selectedClipId } = get()
-    const clip = clips.find((c) => c.id === clipId)
-    if (!clip) return
-
-    const ops = operationsByClip[clipId] || createDefaultOperations(clip.duration)
-    const nextOps = ops.map((op) =>
-      op.type === 'trim'
-        ? { ...op, params: { ...op.params, endTime: Math.min((op.params as TrimParams).endTime, duration) } }
-        : op
-    )
-    const nextOpsByClip = { ...operationsByClip, [clipId]: nextOps }
-    const nextClips = clips.map((c) => {
-      if (c.id !== clipId) return c
-      const nextBoundStart = Math.max(0, Math.min(c.trimBoundStart ?? 0, duration))
-      const nextBoundEnd = Math.max(nextBoundStart, Math.min(c.trimBoundEnd ?? duration, duration))
-      return { ...c, duration, trimBoundStart: nextBoundStart, trimBoundEnd: nextBoundEnd }
-    })
-    const nextOperations = clipId === selectedClipId ? nextOps : get().operations
-    const resolvedClips = resolveClipOverlaps(
-      nextClips,
-      nextOpsByClip,
-      new Set([clipId]),
-      get().linkedGroups
-    )
-    const nextTimelineDuration = getTimelineDuration(resolvedClips, nextOpsByClip)
-    set({
-      clips: resolvedClips,
-      transitions: normalizeTransitions(get().transitions, resolvedClips, nextOpsByClip),
-      audioFades: normalizeAudioFades(get().audioFades, resolvedClips, nextOpsByClip),
-      duration: clipId === selectedClipId ? duration : get().duration,
-      operations: nextOperations,
-      operationsByClip: nextOpsByClip,
-      timelineDuration: nextTimelineDuration,
-      currentTime: clampTimelineTime(get().currentTime, nextTimelineDuration)
-    })
-  },
 
   activateClip: (clipId) => {
     const { clips, operationsByClip } = get()
@@ -1611,78 +1548,34 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       }
     }),
 
-  updateOperation: (id, patch) =>
-    set((state) => {
-      if (!state.selectedClipId) return state
-      const updated = state.operations.map((op) =>
-        op.id === id ? { ...op, ...patch } : op
-      )
-      const targetOp = updated.find((op) => op.id === id)
-      const shouldUpdateTimeline = targetOp?.type === 'speed' || targetOp?.type === 'trim'
-      const nextOpsByClip = {
-        ...state.operationsByClip,
-        [state.selectedClipId]: updated
-      }
-      const resolvedClips = shouldUpdateTimeline
-        ? resolveClipOverlaps(state.clips, nextOpsByClip, new Set([state.selectedClipId]), state.linkedGroups)
-        : state.clips
-      const nextTimelineDuration = shouldUpdateTimeline
-        ? getTimelineDuration(resolvedClips, nextOpsByClip)
-        : state.timelineDuration
-      return {
-        operations: updated,
-        operationsByClip: nextOpsByClip,
-        clips: resolvedClips,
-        transitions: shouldUpdateTimeline
-          ? normalizeTransitions(state.transitions, resolvedClips, nextOpsByClip)
-          : state.transitions,
-        audioFades: shouldUpdateTimeline
-          ? normalizeAudioFades(state.audioFades, resolvedClips, nextOpsByClip)
-          : state.audioFades,
-        timelineDuration: nextTimelineDuration,
-        currentTime: shouldUpdateTimeline
-          ? clampTimelineTime(state.currentTime, nextTimelineDuration)
-          : state.currentTime
-      }
-    }),
 
   setTrim: (params) =>
     set((state) => {
-      const historyPast = appendHistory(state.historyPast, takeSnapshot(state))
-      if (!state.selectedClipId) return state
-      const selectedClip = state.clips.find((clip) => clip.id === state.selectedClipId)
-      if (!selectedClip) return state
-      const bounds = getClipTrimBounds(selectedClip)
-      const MIN_VISIBLE = 0.05
-      const updated = state.operations.map((op) =>
-        op.type !== 'trim'
-          ? op
-          : (() => {
-              const current = op.params as TrimParams
-              const startCandidate = params.startTime ?? current.startTime
-              const endCandidate = params.endTime ?? current.endTime
-              let nextStart = Math.max(bounds.min, Math.min(startCandidate, bounds.max))
-              let nextEnd = Math.max(nextStart, Math.min(endCandidate, bounds.max))
-              if (nextEnd - nextStart < MIN_VISIBLE) {
-                if (params.startTime !== undefined && params.endTime === undefined) {
-                  nextStart = Math.max(bounds.min, nextEnd - MIN_VISIBLE)
-                } else {
-                  nextEnd = Math.min(bounds.max, nextStart + MIN_VISIBLE)
-                }
-              }
-              return { ...op, enabled: true, params: { startTime: nextStart, endTime: nextEnd } as TrimParams }
-            })()
-      )
-      const newOpsByClip = {
-        ...state.operationsByClip,
-        [state.selectedClipId]: updated
+      const selected = getSelectedClip(state.clips, state.selectedClipId)
+      if (!selected) return state
+      const source = getClipTimelineRange(selected, state.operationsByClip)
+      const startDelta = ((params.startTime ?? source.trimStart) - source.trimStart) / source.speedRate
+      const endDelta = ((params.endTime ?? source.trimEnd) - source.trimEnd) / source.speedRate
+      if (startDelta === 0 && endDelta === 0) return state
+
+      const active = expandLinkedClipIds([selected.id], state.clips, state.linkedGroups)
+      const newOpsByClip = { ...state.operationsByClip }
+      for (const clip of state.clips) {
+        if (!active.has(clip.id)) continue
+        const range = getClipTimelineRange(clip, state.operationsByClip)
+        const bounds = getClipTrimBounds(clip)
+        const minimum = Math.min(0.05 * range.speedRate, bounds.max - bounds.min)
+        let endTime = clampNumber(range.trimEnd + endDelta * range.speedRate, bounds.min + minimum, bounds.max)
+        const maxStart = params.endTime === undefined ? endTime - minimum : bounds.max - minimum
+        const startTime = clampNumber(range.trimStart + startDelta * range.speedRate, bounds.min, maxStart)
+        endTime = Math.min(bounds.max, Math.max(startTime + minimum, endTime))
+        const ops = newOpsByClip[clip.id] ?? createDefaultOperations(clip.duration)
+        newOpsByClip[clip.id] = ops.map((op) => op.type === 'trim'
+          ? { ...op, enabled: true, params: { startTime, endTime } } : op)
       }
-      const resolvedClips = resolveClipOverlaps(
-        state.clips,
-        newOpsByClip,
-        new Set([state.selectedClipId]),
-        state.linkedGroups
-      )
+      const updated = newOpsByClip[selected.id]
+      const historyPast = appendHistory(state.historyPast, takeSnapshot(state))
+      const resolvedClips = resolveClipOverlaps(state.clips, newOpsByClip, active, state.linkedGroups)
       const nextTimelineDuration = getTimelineDuration(resolvedClips, newOpsByClip)
       return {
         operations: updated,
@@ -1797,12 +1690,15 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       if (!selectedClip || selectedClip.track !== 'video') return state
       const historyPast = historyPastForEdit(state, options)
       const ops = state.operationsByClip[selectedClip.id] || createDefaultOperations(selectedClip.duration)
+      const patch = { ...params }
+      if (patch.x !== undefined) patch.x = clampNumber(patch.x, -2000, 2000)
+      if (patch.y !== undefined) patch.y = clampNumber(patch.y, -2000, 2000)
       const updated = ops.map((op) =>
         op.type === 'transform'
           ? {
               ...op,
               enabled: true,
-              params: { ...(op.params as TransformParams), ...params } as TransformParams
+              params: { ...(op.params as TransformParams), ...patch } as TransformParams
             }
           : op
       )
@@ -2019,60 +1915,19 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
     set((state) => {
       const historyPast = historyPastForEdit(state, options)
       return {
-        projectSettings: {
+        projectSettings: normalizeProjectSettings({
           ...state.projectSettings,
           ...settings,
           canvas: {
             ...state.projectSettings.canvas,
             ...(settings.canvas || {})
           }
-        },
+        }),
         historyPast,
         historyFuture: options?.recordHistory === false ? state.historyFuture : []
       }
     }),
 
-  toggleOperation: (type, enabled) =>
-    set((state) => {
-      if (!state.selectedClipId) return state
-      const isAudioOnly = type === 'volume' || type === 'pitch'
-      const targetId = isAudioOnly
-        ? getLinkedAudioClipId(state.clips, state.linkedGroups, state.selectedClipId)
-        : state.selectedClipId
-      if (!targetId) return state
-      const targetClip = state.clips.find((clip) => clip.id === targetId)
-      if (!targetClip) return state
-      const ops = state.operationsByClip[targetId] || createDefaultOperations(targetClip.duration)
-      const updated = ops.map((op) =>
-        op.type === type ? { ...op, enabled } : op
-      )
-      const newOpsByClip = {
-        ...state.operationsByClip,
-        [targetId]: updated
-      }
-      const shouldUpdateTimeline = type === 'speed' || type === 'trim'
-      const resolvedClips = shouldUpdateTimeline
-        ? resolveClipOverlaps(state.clips, newOpsByClip, new Set([targetId]), state.linkedGroups)
-        : state.clips
-      const nextTimelineDuration = shouldUpdateTimeline
-        ? getTimelineDuration(resolvedClips, newOpsByClip)
-        : state.timelineDuration
-      return {
-        operations: targetId === state.selectedClipId ? updated : state.operations,
-        operationsByClip: newOpsByClip,
-        clips: resolvedClips,
-        transitions: shouldUpdateTimeline
-          ? normalizeTransitions(state.transitions, resolvedClips, newOpsByClip)
-          : state.transitions,
-        audioFades: shouldUpdateTimeline
-          ? normalizeAudioFades(state.audioFades, resolvedClips, newOpsByClip)
-          : state.audioFades,
-        timelineDuration: nextTimelineDuration,
-        currentTime: shouldUpdateTimeline
-          ? clampTimelineTime(state.currentTime, nextTimelineDuration)
-          : state.currentTime
-      }
-    }),
 
   undo: () =>
     set((state) => {
@@ -2141,8 +1996,9 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
 
   openProject: async () => {
     try {
+      const generation = documentGeneration
       const filePath = await window.api.showProjectOpenDialog()
-      if (!filePath) return false
+      if (!filePath || generation !== documentGeneration) return false
       return get().openProjectFromPath(filePath)
     } catch (error) {
       get().showToast(translate(
@@ -2158,53 +2014,35 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       if (get().projectDirty && !window.confirm(translate('当前项目有未保存的更改，确定要放弃并打开其他项目吗？', 'The current project has unsaved changes. Discard them and open another project?'))) {
         return false
       }
+      const request = ++openRequest
+      const generation = documentGeneration
+      const revision = get().documentRevision
+      const current = () => request === openRequest && generation === documentGeneration
       const result = await window.api.openProjectFile(filePath)
-    if (!result.success || !result.data) {
-      get().showToast(translate(`项目打开失败：${result.error || '未知错误'}`, `Could not open project: ${result.error || 'Unknown error'}`), 'error')
-      await get().removeRecentProject(filePath)
-      return false
-    }
-    const uniquePaths = Array.from(new Set(result.data.clips.map((clip) => clip.filePath)))
-    const refreshed = new Map<string, MediaInfo>()
-    const missing: string[] = []
-    await mapWithConcurrency(uniquePaths, 3, async (mediaPath) => {
-      const mediaResult = await window.api.getMediaInfo(mediaPath)
-      if (mediaResult.success && mediaResult.data) refreshed.set(mediaPath, mediaResult.data)
-      else missing.push(mediaPath)
-    })
-    const hydratedData: ProjectData = {
-      ...result.data,
-      clips: result.data.clips.map((clip) => ({
-        ...clip,
-        mediaInfo: refreshed.get(clip.filePath) || clip.mediaInfo
-      }))
-    }
-    get().restoreProjectData(hydratedData, filePath)
-    void mapWithConcurrency(uniquePaths, 2, async (mediaPath) => {
-      if (!refreshed.has(mediaPath)) return
-      const playback = await window.api.preparePlayback(mediaPath).catch(() => ({ success: false }))
-      set((state) => {
-        const clips = state.clips.map((clip) => clip.filePath === mediaPath
-          ? { ...clip, mediaInfo: applyPlaybackResult(clip.mediaInfo, mediaPath, playback) }
-          : clip)
-        const selected = clips.find((clip) => clip.id === state.selectedClipId)
-        return {
-          clips,
-          mediaInfo: selected?.filePath === mediaPath ? selected.mediaInfo : state.mediaInfo,
-          projectDirty: state.projectDirty
-        }
-      })
-    }).catch(() => {})
-    await get().clearAutosave().catch(() => {})
-    await get().refreshRecentProjects().catch(() => {})
-    get().showToast(translate('项目已打开', 'Project opened'), 'success')
-    if (missing.length > 0) {
-      set({ missingMediaPaths: missing, projectDirty: false })
-      get().showToast(translate(
-        `项目已打开，但有 ${missing.length} 个素材无法访问，请重新定位素材`,
-        `Project opened, but ${missing.length} media file(s) are unavailable. Relink them to continue.`
-      ), 'error')
-    }
+      if (!current()) return false
+      if (!result.success || !result.data) {
+        get().showToast(translate(`项目打开失败：${result.error || '未知错误'}`, `Could not open project: ${result.error || 'Unknown error'}`), 'error')
+        return false
+      }
+      const { project, available, missing } = await hydrateProject(result.data)
+      if (!current()) return false
+      if (revision !== get().documentRevision) {
+        get().showToast(translate('打开期间当前项目有新改动，请重新打开', 'The current project changed while opening. Please open the file again.'), 'info')
+        return false
+      }
+      get().restoreProjectData(project, filePath)
+      set({ missingMediaPaths: missing })
+      preparePlaybackFiles(available)
+      if (missing.length) {
+        get().showToast(translate(
+          `项目已打开，但有 ${missing.length} 个素材无法使用，请重新定位素材`,
+          `Project opened, but ${missing.length} media file(s) need to be relinked.`
+        ), 'error')
+      } else {
+        get().showToast(translate('项目已打开', 'Project opened'), 'success')
+      }
+      await get().clearAutosave().catch(() => {})
+      await get().refreshRecentProjects()
       return true
     } catch (error) {
       get().showToast(translate(
@@ -2267,11 +2105,9 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       operations: selectedClip ? (normalized.operationsByClip[selectedClip.id] || []) : [],
       operationsByClip: normalized.operationsByClip,
       currentTime: clampTimelineTime(normalized.currentTime, timelineDuration),
+      exportProgress: get().exporting ? get().exportProgress : null,
       playing: false,
       duration: selectedClip?.duration ?? 0,
-      exporting: false,
-      exportProgress: null,
-      merging: false,
       missingMediaPaths: [],
       autosaveReady: false
     })
@@ -2279,41 +2115,16 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
   },
 
   recoverAutosave: async (data) => {
-    const uniquePaths = Array.from(new Set(data.clips.map((clip) => clip.filePath)))
-    const refreshed = new Map<string, MediaInfo>()
-    const missing: string[] = []
-    await mapWithConcurrency(uniquePaths, 3, async (mediaPath) => {
-      const mediaResult = await window.api.getMediaInfo(mediaPath)
-      if (mediaResult.success && mediaResult.data) refreshed.set(mediaPath, mediaResult.data)
-      else missing.push(mediaPath)
-    })
-    const hydratedData: ProjectData = {
-      ...data,
-      clips: data.clips.map((clip) => ({
-        ...clip,
-        mediaInfo: refreshed.get(clip.filePath) || clip.mediaInfo
-      }))
-    }
-    get().restoreProjectData(hydratedData, null)
-    set({ projectDirty: true, documentRevision: 1, autosaveReady: true })
-    void mapWithConcurrency(uniquePaths, 2, async (mediaPath) => {
-      if (!refreshed.has(mediaPath)) return
-      const playback = await window.api.preparePlayback(mediaPath).catch(() => ({ success: false }))
-      set((state) => {
-        const clips = state.clips.map((clip) => clip.filePath === mediaPath
-          ? { ...clip, mediaInfo: applyPlaybackResult(clip.mediaInfo, mediaPath, playback) }
-          : clip)
-        const selected = clips.find((clip) => clip.id === state.selectedClipId)
-        return {
-          clips,
-          mediaInfo: selected?.filePath === mediaPath ? selected.mediaInfo : state.mediaInfo,
-          projectDirty: state.projectDirty
-        }
-      })
-    }).catch(() => {})
+    const generation = documentGeneration
+    const revision = get().documentRevision
+    const request = ++openRequest
+    const { project, available, missing } = await hydrateProject(data)
+    if (generation !== documentGeneration || request !== openRequest || revision !== get().documentRevision) return
+    get().restoreProjectData(project)
+    set({ projectDirty: true, documentRevision: 1, autosaveReady: true, missingMediaPaths: missing })
+    preparePlaybackFiles(available)
     get().showToast(translate('已恢复自动保存项目', 'Autosaved project restored'), 'success')
     if (missing.length > 0) {
-      set({ missingMediaPaths: missing, projectDirty: true })
       get().showToast(translate(
         `已恢复项目，但有 ${missing.length} 个素材需要重新定位`,
         `Project restored, but ${missing.length} media file(s) need to be relinked`
@@ -2322,6 +2133,7 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
   },
 
   relinkMissingMedia: async () => {
+    const generation = documentGeneration
     const currentState = get()
     const oldPath = currentState.missingMediaPaths[0]
     if (!oldPath) return false
@@ -2331,8 +2143,9 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       return false
     }
     const replacement = await window.api.openFile()
-    if (!replacement) return false
+    if (!replacement || generation !== documentGeneration) return false
     const result = await window.api.getMediaInfo(replacement)
+    if (generation !== documentGeneration || get().documentRevision !== currentState.documentRevision) return false
     if (!result.success || !result.data) {
       get().showToast(translate(`素材重新定位失败：${result.error || '无法读取文件'}`, `Media relink failed: ${result.error || 'Could not read file'}`), 'error')
       return false
@@ -2346,61 +2159,43 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       get().showToast(translate('所选文件不包含原片段需要的音频流', 'The selected file does not contain the required audio stream'), 'error')
       return false
     }
-    const affectedIds = new Set(affectedClips.map((clip) => clip.id))
     set((state) => {
+      const operationsByClip = { ...state.operationsByClip }
       const clips = state.clips.map((clip) => {
         if (clip.filePath !== oldPath) return clip
         const duration = replacementInfo.duration
-        return {
-          ...clip,
-          filePath: replacement,
-          duration,
-          trimBoundStart: 0,
-          trimBoundEnd: duration,
-          mediaInfo: replacementInfo
-        }
+        const trimBoundStart = Math.min(clip.trimBoundStart ?? 0, duration)
+        const trimBoundEnd = clip.trimBoundEnd === clip.duration
+          ? duration : Math.min(clip.trimBoundEnd ?? duration, duration)
+        const ops = operationsByClip[clip.id] ?? createDefaultOperations(duration)
+        operationsByClip[clip.id] = ops.map((op) => {
+          if (op.type !== 'trim') return op
+          const trim = op.params as TrimParams
+          return { ...op, params: {
+            startTime: clampNumber(trim.startTime, trimBoundStart, trimBoundEnd),
+            endTime: clampNumber(trim.endTime, trimBoundStart, trimBoundEnd)
+          } }
+        })
+        return { ...clip, filePath: replacement, duration, trimBoundStart, trimBoundEnd, mediaInfo: replacementInfo }
       })
-      const operationsByClip = { ...state.operationsByClip }
-      clips.forEach((clip) => {
-        if (!affectedIds.has(clip.id)) return
-        operationsByClip[clip.id] = (operationsByClip[clip.id] || createDefaultOperations(clip.duration)).map((operation) =>
-          operation.type === 'trim'
-            ? {
-                ...operation,
-                enabled: true,
-                params: {
-                  startTime: Math.min((operation.params as TrimParams).startTime, clip.duration),
-                  endTime: Math.min((operation.params as TrimParams).endTime, clip.duration)
-                }
-              }
-            : operation
-        )
-      })
+      const timelineDuration = getTimelineDuration(clips, operationsByClip)
       return {
-        clips,
-        operationsByClip,
+        clips, operationsByClip, timelineDuration,
+        currentTime: Math.min(state.currentTime, timelineDuration),
+        transitions: normalizeTransitions(state.transitions, clips, operationsByClip),
+        audioFades: normalizeAudioFades(state.audioFades, clips, operationsByClip),
         missingMediaPaths: state.missingMediaPaths.filter((item) => item !== oldPath),
-        timelineDuration: getTimelineDuration(clips, operationsByClip),
         sourceFile: state.sourceFile === oldPath ? replacement : state.sourceFile,
         mediaInfo: state.sourceFile === oldPath ? replacementInfo : state.mediaInfo,
+        duration: state.sourceFile === oldPath ? replacementInfo.duration : state.duration,
         operations: state.selectedClipId ? (operationsByClip[state.selectedClipId] || state.operations) : state.operations,
         historyPast: appendHistory(state.historyPast, takeSnapshot(state)),
         historyFuture: []
       }
     })
-    const playback = await window.api.preparePlayback(replacement).catch(() => ({ success: false }))
-    set((state) => {
-      const clips = state.clips.map((clip) => affectedIds.has(clip.id)
-        ? { ...clip, mediaInfo: applyPlaybackResult(clip.mediaInfo, replacement, playback) }
-        : clip)
-      const selected = clips.find((clip) => clip.id === state.selectedClipId)
-      return {
-        clips,
-        mediaInfo: selected && affectedIds.has(selected.id) ? selected.mediaInfo : state.mediaInfo,
-        projectDirty: state.projectDirty
-      }
-    })
-    if (!playback.success) get().showToast(translate('素材已定位，但兼容代理生成失败', 'Media relinked, but compatible proxy generation failed'), 'error')
+    const prepared = await preparePlaybackForPath(replacement, generation)
+    if (generation !== documentGeneration || !get().clips.some((clip) => clip.filePath === replacement)) return false
+    if (!prepared) get().showToast(translate('素材已定位，但兼容代理生成失败', 'Media relinked, but compatible proxy generation failed'), 'error')
     else get().showToast(translate('素材已重新定位', 'Media relinked'), 'success')
     return true
   },
@@ -2420,15 +2215,6 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
     const result = await window.api.clearAutosave()
     if (!result.success) throw new Error(result.error || translate('清除自动保存失败', 'Could not clear autosave'))
     if (generation === documentGeneration) set({ autosaveReady: false })
-  },
-
-  markProjectDirty: () => set({ projectDirty: true }),
-
-  getClipTrim: (clipId: string) => {
-    const { clips, operationsByClip } = get()
-    const clip = clips.find((c) => c.id === clipId)
-    if (!clip) return { trimStart: 0, trimEnd: 0 }
-    return getClipTrimValues(clip, operationsByClip)
   },
 
   getAudioOperationsForSelection: () => {
@@ -2482,11 +2268,9 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       operations: [],
       operationsByClip: {},
       currentTime: 0,
+      exportProgress: get().exporting ? get().exportProgress : null,
       playing: false,
       duration: 0,
-      exporting: false,
-      exportProgress: null,
-      merging: false,
       toast: null,
       autosaveReady: false,
       missingMediaPaths: []

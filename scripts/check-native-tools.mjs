@@ -33,12 +33,12 @@ async function fileSha256(filePath) {
   return hash.digest('hex')
 }
 
-const ffmpegVersion = run(ffmpegPath, ['-version'], 'FFmpeg')
-const ffprobeVersion = run(ffprobePath, ['-version'], 'FFprobe')
 for (const [binaryPath, expectedHash] of EXPECTED_HASHES) {
   const actualHash = await fileSha256(binaryPath)
   if (actualHash !== expectedHash) throw new Error(`Native binary SHA-256 mismatch: ${binaryPath}`)
 }
+const ffmpegVersion = run(ffmpegPath, ['-version'], 'FFmpeg')
+const ffprobeVersion = run(ffprobePath, ['-version'], 'FFprobe')
 if (!/^ffmpeg version 8\.1\.2\b/m.test(ffmpegVersion)) {
   throw new Error('Unexpected FFmpeg version; expected 8.1.2')
 }
@@ -60,8 +60,9 @@ for (const requiredEncoder of ['libx264', 'libvpx-vp9', 'libwebp', 'libmp3lame',
   }
 }
 
-for (const licensePath of [path.join(path.dirname(ffmpegPath), 'LICENSE')]) {
-  if (statSync(licensePath).size <= 0) throw new Error(`Empty license file: ${licensePath}`)
+for (const name of ['LICENSE', 'README.txt', 'SOURCE.json']) {
+  const document = statSync(path.join(path.dirname(ffmpegPath), name))
+  if (!document.isFile() || !document.size) throw new Error(`Missing native redistribution file: ${name}`)
 }
 
 console.log('Native media tools verified: FFmpeg/FFprobe 8.1.2, required filters, encoders, and licenses.')

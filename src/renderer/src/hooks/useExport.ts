@@ -136,6 +136,7 @@ export function useExport(opts?: UseExportOptions) {
         completionTimerRef.current = null
       }
 
+      let otherSourcePaths: string[] | undefined
       let exportClips = clips
       let exportOpsByClip = operationsByClip
       let exportTransitions = transitions
@@ -144,6 +145,7 @@ export function useExport(opts?: UseExportOptions) {
       let range: ExportOptions['range'] | undefined
       if (scope.mode === 'selection') {
         const selected = new Set(selectedClipIds)
+        otherSourcePaths = Array.from(new Set(clips.filter((clip) => !selected.has(clip.id)).map((clip) => clip.filePath)))
         exportClips = clips.filter((clip) => selected.has(clip.id))
         if (exportClips.length === 0) {
           showToast(translate('请先选择要导出的片段', 'Select clips to export first'), 'info')
@@ -193,7 +195,7 @@ export function useExport(opts?: UseExportOptions) {
         const result = await window.api.startExport({
           mediaInfo: mediaInfo ?? undefined, operations, clips: exportClips,
           operationsByClip: exportOpsByClip, transitions: exportTransitions,
-          audioFades: exportAudioFades, subtitles: exportSubtitles, exportOptions
+          audioFades: exportAudioFades, subtitles: exportSubtitles, otherSourcePaths, exportOptions
         })
         if (job.canceled) return false
         if (!result.success) throw new Error(result.error || translate('未知错误', 'Unknown error'))

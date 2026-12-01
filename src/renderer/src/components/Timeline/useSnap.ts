@@ -37,29 +37,27 @@ export function useSnap(): SnapEngine {
 
   // Collect all snap points: clip edges + playhead
   const snapPoints = useMemo(() => {
-    const points: number[] = []
+    const counts = new Map<number, number>()
 
     for (const clip of clips) {
       const range = getClipTimelineRange(clip, operationsByClip)
-      points.push(range.start, range.end)
+      for (const time of [range.start, range.end]) {
+        counts.set(time, (counts.get(time) ?? 0) + 1)
+      }
     }
 
     // Deduplicate & sort
-    return points.filter((point, idx, list) => list.indexOf(point) === idx).sort((a, b) => a - b)
+    return Array.from(counts).sort(([left], [right]) => left - right)
   }, [clips, operationsByClip])
 
   const getFilteredPoints = useCallback(
     (excludeClipId?: string): number[] => {
-      let filteredPoints = [...snapPoints, useProjectStore.getState().currentTime]
-      if (excludeClipId) {
-        const clip = clips.find((c) => c.id === excludeClipId)
-        if (clip) {
-          const range = getClipTimelineRange(clip, operationsByClip)
-          filteredPoints = snapPoints.filter(
-            (p) => Math.abs(p - range.start) > 0.001 && Math.abs(p - range.end) > 0.001
-          )
-        }
-      }
+      const clip = excludeClipId ? clips.find((c) => c.id === excludeClipId) : undefined
+      const range = clip ? getClipTimelineRange(clip, operationsByClip) : undefined
+      const filteredPoints = snapPoints.filter(([time, count]) =>
+        count > Number(range?.start === time) + Number(range?.end === time)
+      ).map(([time]) => time)
+      filteredPoints.push(useProjectStore.getState().currentTime)
       return filteredPoints
     },
     [snapPoints, clips, operationsByClip]

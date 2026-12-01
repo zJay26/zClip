@@ -6,18 +6,13 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { IPC_CHANNELS } from '../shared/types'
 import type {
   MediaInfo,
-  MediaOperation,
   AppLanguage,
-  AudioFadeSegment,
-  SubtitleCue,
   CacheStats,
-  ExportOptions,
+  ExportPayload,
   ExportProgress,
   ExportPipeline,
   ProjectData,
   RecentProject,
-  TimelineClip,
-  TimelineTransition,
   TimelinePreviewOptions,
   TimelinePreviewResult
 } from '../shared/types'
@@ -55,16 +50,7 @@ export interface ElectronAPI {
   clearMediaCaches: () => Promise<CacheStats>
   // Export
   showSaveDialog: (defaultName: string) => Promise<string | null>
-  startExport: (payload: {
-    mediaInfo?: MediaInfo
-    operations?: MediaOperation[]
-    clips?: TimelineClip[]
-    operationsByClip?: Record<string, MediaOperation[]>
-    transitions?: TimelineTransition[]
-    audioFades?: AudioFadeSegment[]
-    subtitles?: SubtitleCue[]
-    exportOptions: ExportOptions
-  }) => Promise<{ success: boolean; error?: string }>
+  startExport: (payload: ExportPayload) => Promise<{ success: boolean; error?: string }>
   cancelExport: () => void
   onExportProgress: (callback: (progress: ExportProgress) => void) => () => void
   onExportComplete: (callback: (outputPath: string, pipeline?: ExportPipeline) => void) => () => void

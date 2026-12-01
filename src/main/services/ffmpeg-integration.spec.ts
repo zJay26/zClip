@@ -49,7 +49,8 @@ describe('bundled FFmpeg', () => {
         ? [clip, { ...clip, id: 'upper', groupId: 'upper', trackIndex: 1, startTime: 0.85, duration: 0.5, embeddedAudioEnabled: false }]
         : [clip]
       await startTimelineExport(clips, {}, { format, resolution: 'original', quality: 'high',
-        range: { startTime: 0.5, endTime: 1.5 }, outputPath }, win, [], [], cues)
+        gifLoop: 'once', range: { startTime: 0.5, endTime: 1.5 }, outputPath }, win, [], [], cues)
+      if (format === 'gif') expect((await readFile(outputPath)).includes('NETSCAPE2.0')).toBe(false)
       if (format === 'wav') {
         const streams = spawnSync(ffprobePath, ['-v', 'error', '-show_entries', 'stream=codec_type',
           '-of', 'csv=p=0', outputPath], { encoding: 'utf8', windowsHide: true, timeout: 20_000 })
@@ -64,6 +65,55 @@ describe('bundled FFmpeg', () => {
         expect(frame.stdout.subarray(0, 320 * 90).some((v) => v > 128)).toBe(false)
         expect(frame.stdout.subarray(320 * 90).some((v) => v > 128)).toBe(visible)
       }
+    }
+  })
+
+  it('honors single-source audio ranges and preserves trailing silence on the timeline', async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), 'zclip-audio-range-'))
+    const source = path.join(directory, 'source.wav')
+    const generated = spawnSync(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=1', source],
+      { encoding: 'utf8', timeout: 20_000, windowsHide: true })
+    expect(generated.status, generated.stderr).toBe(0)
+    const info = await getMediaInfo(source)
+    const win = { isDestroyed: () => false, webContents: { send: () => {} } } as unknown as BrowserWindow
+    const options = { format: 'wav', quality: 'high', resolution: 'original',
+      range: { startTime: 0.15, endTime: 0.65 }, outputPath: path.join(directory, 'excerpt.wav') } as const
+    await startExport(info, [], options, win)
+    expect((await getMediaInfo(options.outputPath)).duration).toBeCloseTo(0.5, 2)
+    const videoSource = path.join(directory, 'picture.mp4')
+    const video = spawnSync(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=32x32:d=2', '-c:v', 'libx264', videoSource],
+      { encoding: 'utf8', timeout: 20_000, windowsHide: true })
+    expect(video.status, video.stderr).toBe(0)
+    const videoInfo = await getMediaInfo(videoSource)
+    const outputPath = path.join(directory, 'padded.wav')
+    await startTimelineExport([
+      { id: 'music', groupId: 'music', track: 'audio', trackIndex: 0, startTime: 0, duration: info.duration, filePath: source, mediaInfo: info },
+      { id: 'picture', groupId: 'picture', track: 'video', trackIndex: 0, startTime: 0, duration: videoInfo.duration, filePath: videoSource, mediaInfo: videoInfo }
+    ], {}, { ...options, outputPath, range: undefined }, win)
+    expect((await getMediaInfo(outputPath)).duration).toBeCloseTo(2, 2)
+    const tail = spawnSync(ffmpegPath, ['-v', 'error', '-ss', '1.5', '-i', outputPath, '-t', '0.1', '-f', 's16le', 'pipe:1'],
+      { windowsHide: true, timeout: 20_000 })
+    expect(tail.status, tail.stderr?.toString()).toBe(0)
+    expect(tail.stdout.length).toBeGreaterThan(1000)
+    expect(tail.stdout.every((sample) => sample === 0)).toBe(true)
+  })
+
+  it('exports odd-sized video at original resolution on both routes', async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), 'zclip-odd-size-'))
+    const source = path.join(directory, 'odd.mkv')
+    const generated = spawnSync(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i',
+      'testsrc=s=65x49:r=10:d=0.2', '-c:v', 'ffv1', '-pix_fmt', 'yuv444p', source],
+      { encoding: 'utf8', windowsHide: true, timeout: 15_000 })
+    expect(generated.status, generated.stderr).toBe(0)
+    const info = await getMediaInfo(source)
+    const win = { isDestroyed: () => false, webContents: { send: () => {} } } as unknown as BrowserWindow
+    for (const route of ['single', 'timeline']) {
+      const options = { format: 'mp4', acceleration: 'software', quality: 'high', resolution: 'original',
+        outputPath: path.join(directory, route + '.mp4') } as const
+      if (route === 'single') await startExport(info, [], options, win)
+      else await startTimelineExport([{ id: 'odd', groupId: 'odd', track: 'video', trackIndex: 0,
+        startTime: 0, duration: info.duration, filePath: source, mediaInfo: info }], {}, options, win)
+      expect(await getMediaInfo(options.outputPath)).toMatchObject({ width: 66, height: 50 })
     }
   })
 
@@ -356,7 +406,7 @@ describe('bundled FFmpeg', () => {
         ...encoding,
         format,
         resolution: null,
-        gifLoop: 'infinite'
+        gifLoop: 'once'
       })
       const result = spawnSync(ffmpegPath, args, {
         encoding: 'utf8',
@@ -365,6 +415,7 @@ describe('bundled FFmpeg', () => {
       })
       expect(result.status, `${format}: ${result.stderr}`).toBe(0)
       expect((await stat(output)).size, format).toBeGreaterThan(0)
+      if (format === 'gif') expect((await readFile(output)).includes('NETSCAPE2.0')).toBe(false)
       const inspected = spawnSync(ffprobePath, [
         '-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'json', output
       ], { encoding: 'utf8', windowsHide: true, timeout: 10_000 })
