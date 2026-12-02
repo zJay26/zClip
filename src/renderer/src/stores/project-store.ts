@@ -55,7 +55,7 @@ import {
 import { getMergeSelectionMeta } from './merge-selection'
 import { resolveClipOverlaps } from './timeline-overlap'
 import { createProjectSaver } from './project-saver'
-import { findEmptyIntervals, createGapTimeMapper } from './timeline-editing'
+import { closeSubtitleGaps, findEmptyIntervals, createGapTimeMapper } from './timeline-editing'
 import { uid } from '../lib/utils'
 import { translate } from '../contexts/preferences'
 
@@ -1428,7 +1428,7 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
       ...clip, startTime: remapTime(clip.startTime)
     }))
     return {
-      clips, playing: false,
+      clips, playing: false, subtitles: closeSubtitleGaps(state.subtitles, remapTime),
       currentTime: remapTime(state.currentTime),
       timelineDuration: getTimelineDuration(clips, state.operationsByClip),
       transitions: normalizeTransitions(state.transitions, clips, state.operationsByClip),
@@ -1462,6 +1462,7 @@ export const useProjectStore = create<ProjectStore>((baseSet, get) => {
 
       return {
         clips: resolvedClips,
+        subtitles: gaps.length ? closeSubtitleGaps(state.subtitles, remapTime) : state.subtitles,
         transitions: normalizeTransitions(state.transitions.filter(
           (item) => !removeSet.has(item.leftClipId) && !removeSet.has(item.rightClipId)
         ), resolvedClips, newOpsByClip),

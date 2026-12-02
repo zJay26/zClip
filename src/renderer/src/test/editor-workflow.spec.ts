@@ -174,6 +174,34 @@ describe('everyday timeline editing', () => {
     expect(store().transitions).toEqual(transitions)
   })
 
+  test.each(['close all', 'ripple delete'])('%s maps both subtitle boundaries and restores cues on undo', (action) => {
+    const store = useProjectStore.getState
+    const first = clip('first', 0, 2)
+    const last = clip('last', 5, 3)
+    seed(action === 'close all' ? [first, last] : [clip('remove', 2, 3), first, last])
+    const subtitles = [[1, 2.5], [3, 4], [4.5, 6], [6, 7]].map(([startTime, endTime], i) =>
+      ({ id: String(i), text: String(i), startTime, endTime }))
+    useProjectStore.setState({ subtitles })
+    if (action === 'close all') store().removeTimelineGaps()
+    else store().deleteSelectedClips({ closeGap: true })
+    expect(store().subtitles.map((cue) => [cue.id, cue.startTime, cue.endTime])).toEqual([
+      ['0', 1, 2], ['2', 2, 3], ['3', 3, 4]
+    ])
+    store().undo()
+    expect(store().subtitles).toEqual(subtitles)
+    store().redo()
+    expect(store().subtitles).toHaveLength(3)
+  })
+
+  test('a subtitle spanning multiple gaps remains one cue and nonadjacent clips can merge', () => {
+    const store = useProjectStore.getState
+    seed([clip('a', 0, 2), clip('b', 4, 1), clip('c', 7, 1)])
+    useProjectStore.setState({ selectedClipIds: ['a', 'c'], subtitles: [{ id: 'cue', text: 'across', startTime: 1, endTime: 8 }] })
+    expect(store().getMergeSelectionState().canMerge).toBe(true)
+    store().removeTimelineGaps()
+    expect(store().subtitles).toEqual([{ id: 'cue', text: 'across', startTime: 1, endTime: 4 }])
+  })
+
   test('ripple deletion removes a linked pair once and shifts all later tracks together', () => {
     seed([clip('left', 0), clip('audio', 0, 4, 'audio', 'left'), clip('right', 4), clip('tail-audio', 4, 4, 'audio', 'right')])
     useProjectStore.setState({ currentTime: 7, playing: true })

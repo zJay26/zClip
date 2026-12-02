@@ -21,12 +21,59 @@ import { ffmpegPath, ffprobePath } from './ffmpeg'
 import { detectPreferredH264Encoder, getH264EncoderArgs } from './hardware-encoder'
 import { IPC_CHANNELS } from '../../shared/types'
 
+import { getTimelineTransitionTiming, transitionTimelineTimeToMediaTime } from '../../shared/transition-utils'
+
 let directory = ''
 afterEach(async () => {
   if (directory) await rm(directory, { recursive: true, force: true })
 })
 
 describe('bundled FFmpeg', () => {
+  it('renders the preview source frames on both sides of a wipe, including excerpts inside the transition', async () => {
+    directory = await mkdtemp(path.join(os.tmpdir(), 'zclip-motion-'))
+    const source = path.join(directory, 'ramp.mkv')
+    // Every input frame has a different luminance; sample opposite edges of the wipe.
+    const generated = spawnSync(ffmpegPath, ['-v', 'error', '-f', 'lavfi', '-i',
+      'nullsrc=s=64x32:r=20:d=4,geq=lum=20+2*N:cb=128:cr=128', '-c:v', 'ffv1', source])
+    expect(generated.status, generated.stderr?.toString()).toBe(0)
+    const info = await getMediaInfo(source)
+    const win = { isDestroyed: () => false, webContents: { send: () => {} } } as unknown as BrowserWindow
+    const transition = { id: 'wipe', leftClipId: 'left', rightClipId: 'right', type: 'wipeleft' as const,
+      startOffset: -0.5, endOffset: 0.5 }
+    for (const [hardBounds, speed] of [[false, 1], [true, 1], [true, 2]] as const) {
+      const clips: TimelineClip[] = ['left', 'right'].map((id, index) => ({
+        id, groupId: id, track: 'video', trackIndex: 0, startTime: index * 2 / speed,
+        filePath: source, duration: 4, mediaInfo: info,
+        ...(hardBounds ? { trimBoundStart: index * 2, trimBoundEnd: index * 2 + 2 } : {})
+      }))
+      const ops: Record<string, MediaOperation[]> = Object.fromEntries(clips.map((clip, i) => [clip.id, [
+        { id: clip.id, type: 'trim', enabled: true, params: { startTime: i * 2, endTime: i * 2 + 2 } },
+        { id: 'speed-' + clip.id, type: 'speed', enabled: true, params: { rate: speed } }
+      ]]))
+      const timing = getTimelineTransitionTiming(transition, clips, ops)!
+      const cut = timing.boundary
+      for (const range of [undefined, { startTime: cut - 0.35, endTime: cut - 0.05 }]) {
+        const outputPath = path.join(directory, `motion-${hardBounds}-${range ? 'range' : 'full'}.mp4`)
+        await startTimelineExport(clips, ops, { format: 'mp4', quality: 'ultra_high', resolution: 'original',
+          acceleration: 'software', outputPath, range }, win, [transition])
+        const decoded = spawnSync(ffmpegPath, ['-v', 'error', '-i', outputPath,
+          '-pix_fmt', 'yuv420p', '-f', 'rawvideo', 'pipe:1'])
+        expect(decoded.status, decoded.stderr?.toString()).toBe(0)
+        const frameBytes = 64 * 32 * 1.5
+        expect(decoded.stdout.length / frameBytes).toBe(range ? 6 : 80 / speed)
+        for (const time of (range ? [cut - 0.25, cut - 0.15] : [cut - 0.25, cut, cut + 0.25])) {
+          const frame = Math.round((time - (range?.startTime ?? 0)) * 20)
+          for (const side of ['left', 'right'] as const) {
+            const mediaTime = transitionTimelineTimeToMediaTime(timing, side, time)
+            const expected = 20 + 2 * Math.floor(mediaTime * 20 + 1e-6)
+            const actual = decoded.stdout[frame * frameBytes + 16 * 64 + (side === 'left' ? 4 : 60)]
+            expect(Math.abs(actual - expected), JSON.stringify({ hardBounds, range, time, side, actual, expected })).toBeLessThanOrEqual(3)
+          }
+        }
+      }
+    }
+  })
+
   it('burns plain text only inside the rebased range in MP4 and two-pass GIF, and preserves audio-only export', async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), "zclip-字幕 [test]'"))
     const source = path.join(directory, 'source.mp4')

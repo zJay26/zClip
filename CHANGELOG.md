@@ -4,6 +4,11 @@ All notable changes to zClip are documented in this file.
 
 ## [Unreleased]
 
+## [2.10.2] - 2026-12-02
+
+- Match exported transition frames to preview timing, including excerpts starting inside a transition.
+- Move and trim subtitles when closing timeline gaps or ripple-deleting clips.
+
 ## [2.10.1] - 2026-12-01
 
 - Preserve clip links, mute settings and transitions during editing, and protect newer edits during asynchronous project operations.
