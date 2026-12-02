@@ -32,7 +32,7 @@ import {
   getTimelineDuration,
   getVisibleDurationFromOps
 } from '../../shared/timeline-utils'
-import { getEligibleTransitionCuts, getTimelineTransitionTimings, type TimelineTransitionTiming } from '../../shared/transition-utils'
+import { getEligibleTransitionCuts, getTimelineTransitionTimings, transitionTimelineTimeToMediaTime, type TimelineTransitionTiming } from '../../shared/transition-utils'
 import { getEffectiveTimelineAudioClips, groupAudioFadesByClip } from '../../shared/audio-utils'
 import { probe, runFFmpeg, terminateProcess, type FFmpegProgress } from './ffmpeg'
 import { buildFFmpegArgs } from './media-engine'
@@ -169,26 +169,45 @@ function getAudioFadeDurations(
     .filter((fade) => fade.duration > 0.01)
 }
 
-function getVideoTransitionExtension(
-  clip: TimelineClip,
-  timings: TimelineTransitionTiming[]
-): { startPadding: number; endPadding: number; effectiveStart: number } {
-  let startPadding = 0
-  let endPadding = 0
-  timings.forEach((timing) => {
-    const { transition } = timing
-    if (transition.rightClipId === clip.id) {
-      startPadding = Math.max(startPadding, timing.boundary - timing.start)
+interface VideoTimePlan {
+  trimStart: number
+  trimEnd: number
+  start: number
+  end: number
+  segments: { mediaStart: number; mediaEnd: number; start: number; duration: number }[]
+}
+
+function planTransitionFrames(clip: TimelineClip, range: ReturnType<typeof getClipTimelineRange>,
+  timings: TimelineTransitionTiming[]): VideoTimePlan {
+  const plan: VideoTimePlan = { trimStart: range.trimStart, trimEnd: range.trimEnd,
+    start: range.start, end: range.end, segments: [] }
+  for (const timing of timings) {
+    const side = timing.left.id === clip.id ? 'left' : 'right'
+    const mediaStart = transitionTimelineTimeToMediaTime(timing, side, timing.start)
+    const mediaEnd = transitionTimelineTimeToMediaTime(timing, side, timing.end)
+    plan.segments.push({ mediaStart, mediaEnd, start: timing.start, duration: timing.duration })
+    if (side === 'right') {
+      plan.start = timing.start
+      plan.trimStart = mediaStart
+    } else {
+      plan.end = timing.end
+      plan.trimEnd = mediaEnd
     }
-    if (transition.leftClipId === clip.id) {
-      endPadding = Math.max(endPadding, timing.end - timing.boundary)
-    }
-  })
-  return {
-    startPadding,
-    endPadding,
-    effectiveStart: clip.startTime - startPadding
   }
+  return plan
+}
+
+// Invert the preview's piecewise linear source-time mapping. Outside a
+// transition, the original clip speed and source timestamps still apply.
+function transitionPts(plan: VideoTimePlan, range: ReturnType<typeof getClipTimelineRange>, seek: number): string {
+  const media = `(PTS*TB+${seek})`
+  let local = `(${range.start - plan.start}+(${media}-${range.trimStart})/${range.speedRate})`
+  for (const segment of plan.segments) {
+    const scale = segment.duration / (segment.mediaEnd - segment.mediaStart)
+    const mapped = `(${segment.start - plan.start}+(${media}-${segment.mediaStart})*${scale})`
+    local = `if(between(${media},${segment.mediaStart},${segment.mediaEnd}),${mapped},${local})`
+  }
+  return `setpts='${local}/TB'`
 }
 
 function addVideoTransitionFilters(
@@ -356,7 +375,8 @@ function buildTimelineInputWindows(
   clips: TimelineClip[],
   operationsByClip: Record<string, MediaOperation[]>,
   effectiveAudioIds: Set<string>,
-  audioOnlyFormat: boolean
+  audioOnlyFormat: boolean,
+  plans: Map<string, VideoTimePlan>
 ): TimelineInputWindow[] {
   const relevant = clips.filter((clip) =>
     (!audioOnlyFormat && clip.track === 'video' && clip.mediaInfo.hasVideo) || effectiveAudioIds.has(clip.id)
@@ -372,27 +392,30 @@ function buildTimelineInputWindows(
   const maxMergeGapSeconds = 0.25
   for (const clip of sorted) {
     const range = getClipTimelineRange(clip, operationsByClip)
+    const plan = plans.get(clip.id)
+    const trimStart = Math.min(range.trimStart, plan?.trimStart ?? range.trimStart)
+    const trimEnd = Math.max(range.trimEnd, plan?.trimEnd ?? range.trimEnd)
     let candidate: TimelineInputWindow | undefined
     for (let index = windows.length - 1; index >= 0; index -= 1) {
       const window = windows[index]
       if (
         window.filePath === clip.filePath &&
         Math.abs(window.speedRate - range.speedRate) < 0.0001 &&
-        range.trimStart <= window.seekEnd + maxMergeGapSeconds
+        trimStart <= window.seekEnd + maxMergeGapSeconds
       ) {
         candidate = window
         break
       }
     }
     if (candidate) {
-      candidate.seekStart = Math.min(candidate.seekStart, range.trimStart)
-      candidate.seekEnd = Math.max(candidate.seekEnd, range.trimEnd)
+      candidate.seekStart = Math.min(candidate.seekStart, trimStart)
+      candidate.seekEnd = Math.max(candidate.seekEnd, trimEnd)
       candidate.clips.push(clip)
     } else {
       windows.push({
         filePath: clip.filePath,
-        seekStart: range.trimStart,
-        seekEnd: range.trimEnd,
+        seekStart: trimStart,
+        seekEnd: trimEnd,
         speedRate: range.speedRate,
         clips: [clip]
       })
@@ -484,9 +507,7 @@ export function sliceTimelineForRange(
 
     const slicedClip: TimelineClip = {
       ...clip,
-      startTime: overlapStart - start,
-      trimBoundStart: trimStart,
-      trimBoundEnd: trimEnd
+      startTime: overlapStart - start
     }
     nextClips.push(slicedClip)
     nextOps[clip.id] = slicedOps
@@ -907,11 +928,27 @@ export async function startTimelineExport(
   const resolution = RESOLUTION_MAP[exportOptions.resolution]
   const encoding = resolveExportEncodingOptions(exportOptions)
 
-  const sliced = sliceTimelineForRange(clips, operationsByClip, exportOptions.range, transitions, audioFades)
-  const videoClips = sliced.clips.filter((clip) => clip.track === 'video' && clip.mediaInfo.hasVideo)
-  const timelineDuration = sliced.duration
-  const hasAudio = getEffectiveTimelineAudioClips(sliced.clips).length > 0
+  const requested = exportOptions.range
   const audioOnlyFormat = isAudioFormat(exportOptions.format)
+  let renderRange = requested
+  // Keep both sides of an intersected effect until the composite is rendered.
+  // Cutting the source clips at the requested frame would restart the effect.
+  if (requested && transitions.length && !audioOnlyFormat) {
+    renderRange = { ...requested }
+    const cuts = getEligibleTransitionCuts(clips, operationsByClip)
+    for (const timing of getTimelineTransitionTimings(transitions, cuts)) {
+      if (timing.start >= requested.endTime || timing.end <= requested.startTime) continue
+      renderRange.startTime = Math.min(renderRange.startTime, timing.start)
+      renderRange.endTime = Math.max(renderRange.endTime, timing.end)
+    }
+  }
+  const sliced = sliceTimelineForRange(clips, operationsByClip, renderRange, transitions, audioFades)
+  const videoClips = sliced.clips.filter((clip) => clip.track === 'video' && clip.mediaInfo.hasVideo)
+  const outputStart = requested && renderRange ? requested.startTime - renderRange.startTime : 0
+  const timelineDuration = requested ? Math.min(requested.endTime - requested.startTime, sliced.duration - outputStart) : sliced.duration
+  const outputRange = outputStart > 0 || timelineDuration < sliced.duration
+    ? { startTime: outputStart, endTime: outputStart + timelineDuration } : undefined
+  const hasAudio = getEffectiveTimelineAudioClips(sliced.clips).length > 0
   if (!Number.isFinite(timelineDuration) || timelineDuration <= 0.001) {
     throw new Error('导出范围内没有有效时长')
   }
@@ -938,8 +975,8 @@ export async function startTimelineExport(
     palette?: { mode: 'use' | 'generate'; palettePath: string }
   ): string[] => buildTimelineFFmpegArgs(
     sliced.clips, sliced.operationsByClip, palette?.mode === 'generate' ? palette.palettePath : exportOptions.outputPath,
-    outputSize, timelineDuration, sliced.transitions, sliced.audioFades, encoding, exportOptions.format,
-    exportOptions.gifLoop, exportOptions.projectSettings, palette, encoder, !!workingDirectory, decodePolicy
+    outputSize, sliced.duration, sliced.transitions, sliced.audioFades, encoding, exportOptions.format,
+    exportOptions.gifLoop, exportOptions.projectSettings, palette, encoder, !!workingDirectory, decodePolicy, outputRange
   )
   try {
     if (workingDirectory && outputSize) {
@@ -1016,7 +1053,8 @@ export function buildTimelineFFmpegArgs(
   gifPalettePass?: { mode: 'generate' | 'use'; palettePath: string },
   h264Encoder: H264EncoderKind = 'software',
   burnSubtitles = false,
-  decodePolicy: ExportAcceleration = 'auto'
+  decodePolicy: ExportAcceleration = 'auto',
+  outputRange?: ExportRange
 ): string[] {
   const args: string[] = ['-y']
   const audioOnlyFormat = isAudioFormat(format)
@@ -1045,6 +1083,22 @@ export function buildTimelineFFmpegArgs(
     projectSettings
   )
   const videoInputs = clips.filter((clip) => clip.track === 'video' && clip.mediaInfo.hasVideo)
+  const timings = transitions.length && !audioOnlyFormat
+    ? getTimelineTransitionTimings(transitions, getEligibleTransitionCuts(videoInputs, operationsByClip))
+    : []
+  const timingsByClip = new Map<string, TimelineTransitionTiming[]>()
+  for (const timing of timings) {
+    for (const id of [timing.left.id, timing.right.id]) {
+      const entries = timingsByClip.get(id)
+      if (entries) entries.push(timing)
+      else timingsByClip.set(id, [timing])
+    }
+  }
+  const plans = new Map<string, VideoTimePlan>()
+  for (const clip of videoInputs) {
+    const clipTimings = timingsByClip.get(clip.id)
+    if (clipTimings) plans.set(clip.id, planTransitionFrames(clip, getClipTimelineRange(clip, operationsByClip), clipTimings))
+  }
   const decodeArgs = getHardwareDecodeInputArgs(h264Encoder)
   const canDecode = decodeArgs.length > 0 && decodePolicy !== 'software' && isH264Format(format) &&
     videoInputs.length > 0 && videoInputs.every((clip) => canDecodeH264Frames(clip.mediaInfo))
@@ -1073,7 +1127,7 @@ export function buildTimelineFFmpegArgs(
       .forEach((clip) => {
         const inputIndex = inputCount
         inputCount += 1
-        const range = getClipTimelineRange(clip, operationsByClip)
+        const range = plans.get(clip.id) ?? getClipTimelineRange(clip, operationsByClip)
         const sourceDuration = Math.max(0.001, range.trimEnd - range.trimStart)
         if (range.trimStart > 0.000_001) {
           args.push('-ss', range.trimStart.toFixed(6))
@@ -1087,7 +1141,7 @@ export function buildTimelineFFmpegArgs(
       inputs,
       operationsByClip,
       effectiveAudioIds,
-      audioOnlyFormat
+      audioOnlyFormat, plans
     )
     inputWindows.forEach((window) => {
       const inputIndex = inputCount
@@ -1129,17 +1183,6 @@ export function buildTimelineFFmpegArgs(
   }
   const logicalCanvas = resolveCanvasSize(videoInputs, projectSettings) ?? outputSize ?? { w: 1920, h: 1080 }
   const overlayOutputSize = outputSize ?? logicalCanvas
-  const timings = transitions.length && !audioOnlyFormat
-    ? getTimelineTransitionTimings(transitions, getEligibleTransitionCuts(videoInputs, operationsByClip))
-    : []
-  const timingsByClip = new Map<string, TimelineTransitionTiming[]>()
-  for (const timing of timings) {
-    for (const id of [timing.left.id, timing.right.id]) {
-      const entries = timingsByClip.get(id)
-      if (entries) entries.push(timing)
-      else timingsByClip.set(id, [timing])
-    }
-  }
   const videoLabels: {
     label: string
     trackIndex: number
@@ -1162,19 +1205,21 @@ export function buildTimelineFFmpegArgs(
     if (clip.track === 'video' && clip.mediaInfo.hasVideo && !audioOnlyFormat) {
       const transform = getTransformParams(ops)
       const clipTimings = timingsByClip.get(clip.id) ?? []
-      const transitionExtension = getVideoTransitionExtension(clip, clipTimings)
+      const plan = plans.get(clip.id)
+      const effectiveStart = plan?.start ?? clip.startTime
       const vFilters: string[] = []
-      const filterTrimStart = Math.max(0, trimStart - inputSeekStart)
-      const filterTrimEnd = Math.max(filterTrimStart + 0.001, trimEnd - inputSeekStart)
+      const filterTrimStart = Math.max(0, (plan?.trimStart ?? trimStart) - inputSeekStart)
+      const filterTrimEnd = Math.max(filterTrimStart + 0.001, (plan?.trimEnd ?? trimEnd) - inputSeekStart)
       vFilters.push(`trim=start=${filterTrimStart}:end=${filterTrimEnd}`)
-      vFilters.push('setpts=PTS-STARTPTS')
-      if (Math.abs(speedRate - 1) > 0.0001) {
+      if (plan) vFilters.push('settb=AVTB', transitionPts(plan, range, inputSeekStart))
+      else vFilters.push('setpts=PTS-STARTPTS')
+      if (!plan && Math.abs(speedRate - 1) > 0.0001) {
         vFilters.push(`setpts=PTS/${speedRate}`)
       }
       // Decimate after the speed PTS transform but before scaling, RGBA
       // conversion and compositing. A 16x clip otherwise makes those expensive
       // filters process roughly sixteen frames for every frame that survives.
-      if (sequentialVideoFastPath || speedRate > 1.0001) {
+      if (plan || sequentialVideoFastPath || speedRate > 1.0001) {
         vFilters.push(`fps=${animatedFps}`)
       }
       if (directFrames) {
@@ -1190,21 +1235,19 @@ export function buildTimelineFFmpegArgs(
             : buildVideoScaleFilters(transform, outputSize)
         ))
       }
-      if (transitionExtension.startPadding > 0.001 || transitionExtension.endPadding > 0.001) {
-        vFilters.push(
-          `tpad=start_mode=clone:start_duration=${transitionExtension.startPadding.toFixed(3)}:` +
-          `stop_mode=clone:stop_duration=${transitionExtension.endPadding.toFixed(3)}`
-        )
+      if (plan) {
+        // Extend the last sampled frame to the next frame boundary at low source FPS.
+        vFilters.push('tpad=stop_mode=clone:stop=-1', `trim=duration=${plan.end - plan.start}`)
       }
-      addVideoFadeFilters(vFilters, ops, range.visibleDuration, transitionExtension.startPadding)
+      addVideoFadeFilters(vFilters, ops, range.visibleDuration, clip.startTime - effectiveStart)
       addVideoTransitionFilters(
         vFilters,
         clip,
         clipTimings,
-        transitionExtension.effectiveStart
+        effectiveStart
       )
       if (!sequentialVideoFastPath) {
-        vFilters.push(`setpts=PTS+${transitionExtension.effectiveStart}/TB`)
+        vFilters.push(`setpts=PTS+${effectiveStart}/TB`)
       }
       const sourceLabel = videoSourceByClip.get(clip.id)
       if (!sourceLabel) throw new Error(`视频片段缺少输入流：${clip.id}`)
@@ -1322,6 +1365,10 @@ export function buildTimelineFFmpegArgs(
     videoOutLabel = current
   }
 
+  if (outputRange && videoOutLabel) {
+    filterParts.push(`[${videoOutLabel}]trim=start=${outputRange.startTime}:end=${outputRange.endTime},setpts=PTS-STARTPTS[vrange]`)
+    videoOutLabel = 'vrange'
+  }
   if (burnSubtitles && videoOutLabel) {
     // Fixed basename inside a per-export directory; neither paths nor cue text enter the graph.
     filterParts.push(`[${videoOutLabel}]ass=filename=captions.ass[captioned]`)
@@ -1382,6 +1429,11 @@ export function buildTimelineFFmpegArgs(
     }
   }
 
+  if (outputRange && audioOutLabel) {
+    filterParts.push(`[${audioOutLabel}]atrim=start=${outputRange.startTime}:end=${outputRange.endTime},asetpts=PTS-STARTPTS[arange]`)
+    audioOutLabel = 'arange'
+  }
+
   if (filterParts.length > 0) {
     args.push('-filter_complex', filterParts.join(';'))
   }
@@ -1436,7 +1488,8 @@ export function buildTimelineFFmpegArgs(
     args.push('-movflags', '+faststart')
   }
   args.push('-map_metadata', '-1')
-  if (timelineDuration > 0) args.push('-t', timelineDuration.toFixed(3))
+  const outputDuration = outputRange ? outputRange.endTime - outputRange.startTime : timelineDuration
+  if (outputDuration > 0) args.push('-t', outputDuration.toFixed(3))
   args.push(outputPath)
   return args
 }

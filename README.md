@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zJay26/zClip/releases/download/v2.10.1/zClip.Setup.2.10.1.exe"><strong>下载 Windows 安装包</strong></a>
+  <a href="https://github.com/zJay26/zClip/releases/download/v2.10.2/zClip.Setup.2.10.2.exe"><strong>下载 Windows 安装包</strong></a>
   ·
   <a href="#demo">Demo</a>
   ·
@@ -30,7 +30,7 @@
 </p>
 
 > [!WARNING]
-> `v2.10.1` 的 Windows 安装包尚未进行商业代码签名，Windows 可能显示“未知发布者”或 SmartScreen 提示。请只从本仓库 Releases 下载，并用同一页面的 `SHA256SUMS.txt` 核对文件；详情见[首次运行说明](#windows-首次运行提示)。
+> `v2.10.2` 的 Windows 安装包尚未进行商业代码签名，Windows 可能显示“未知发布者”或 SmartScreen 提示。请只从本仓库 Releases 下载，并用同一页面的 `SHA256SUMS.txt` 核对文件；详情见[首次运行说明](#windows-首次运行提示)。
 
 ## zClip 解决什么麻烦
 
@@ -54,17 +54,17 @@
 
 ## 下载
 
-当前版本：`2.10.1`，支持 Windows 10/11 x64。
+当前版本：`2.10.2`，支持 Windows 10/11 x64。
 
 <p align="center">
-  <a href="https://github.com/zJay26/zClip/releases/download/v2.10.1/zClip.Setup.2.10.1.exe">
+  <a href="https://github.com/zJay26/zClip/releases/download/v2.10.2/zClip.Setup.2.10.2.exe">
     <img src="https://img.shields.io/badge/下载_Windows_安装包-6D5DFB?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows 安装包" />
   </a>
 </p>
 
-- [查看本版本说明](https://github.com/zJay26/zClip/releases/tag/v2.10.1)
-- [下载 SHA-256 校验和](https://github.com/zJay26/zClip/releases/download/v2.10.1/SHA256SUMS.txt)
-- [查看签名状态](https://github.com/zJay26/zClip/releases/download/v2.10.1/SIGNING_STATUS.txt)
+- [查看本版本说明](https://github.com/zJay26/zClip/releases/tag/v2.10.2)
+- [下载 SHA-256 校验和](https://github.com/zJay26/zClip/releases/download/v2.10.2/SHA256SUMS.txt)
+- [查看签名状态](https://github.com/zJay26/zClip/releases/download/v2.10.2/SIGNING_STATUS.txt)
 
 ## 三步开始剪辑
 
@@ -83,7 +83,7 @@
 - 使用七种转场，并直接在预览画面中拖动定位
 - 导出整条时间线、选中片段或自定义范围，显示进度、速度与预计剩余时间
 
-### v2.10.1 有什么新变化
+### v2.10.2 有什么新变化
 
 - 中文界面的原生菜单、文件选择框和导出预设随应用语言切换。
 - H.264 导出显示当前编码器和回退状态。兼容的原尺寸单片段可用 GPU 解码和编码，带字幕、转场或叠层的工程也可选择尝试硬件解码。

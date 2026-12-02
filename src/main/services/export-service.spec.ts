@@ -290,15 +290,16 @@ describe('timeline export compiler', () => {
   it('compiles visually distinct transition filters and video fades', () => {
     const left = clip('left', 'video')
     const right = clip('right', 'video', 10)
+    const tail = clip('tail', 'video', 20)
     const operations = {
       left: [...createDefaultOperations(10), { id: 'fade', type: 'fade' as const, enabled: true, params: { fadeIn: 1, fadeOut: 2 } }],
-      right: createDefaultOperations(10)
+      right: createDefaultOperations(10), tail: createDefaultOperations(10)
     }
     const args = buildTimelineFFmpegArgs(
-      [left, right], operations, 'C:\\output.mp4', { w: 1280, h: 720 }, 20,
+      [left, right, tail], operations, 'C:\\output.mp4', { w: 1280, h: 720 }, 30,
       [
         { id: 'wipe', type: 'wipeleft', leftClipId: 'left', rightClipId: 'right', startOffset: -1, endOffset: 1 },
-        { id: 'matte', type: 'fadeblack', leftClipId: 'left', rightClipId: 'right', startOffset: -0.5, endOffset: 0.5 }
+        { id: 'matte', type: 'fadeblack', leftClipId: 'right', rightClipId: 'tail', startOffset: -0.5, endOffset: 0.5 }
       ], [],
       resolveExportEncodingOptions({ format: 'mp4', resolution: '720p', quality: 'medium', outputPath: 'C:\\output.mp4' }),
       'mp4'
