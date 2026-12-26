@@ -53,8 +53,10 @@ describe('subtitle file formats', () => {
     expect(serializeAss([], { ...style, backgroundOpacity: 100 }, 16, 16)).toContain('&H00EFCDAB')
     const outline = serializeAss([], { ...style, backgroundOpacity: 0, position: 'center' }, 16, 16)
     expect(outline).toContain('&H00332211,&HFFEFCDAB')
-    expect(outline).toContain(',1,2,0,5,0,0,48,1')
-    expect(serializeAss([], DEFAULT_SUBTITLE_STYLE, 16, 16)).toContain(',3,2,0,2,0,0,48,1')
+    expect(outline).toContain('Style: Default,Microsoft YaHei,10,')
+    expect(outline).toContain(',1,2,0,5,0,0,1,1')
+    expect(serializeAss([], DEFAULT_SUBTITLE_STYLE, 16, 16)).toContain(',3,2,0,2,0,0,1,1')
+    expect(serializeAss([], { ...style, marginV: 12 }, 320, 180)).toContain(',3,2,0,8,0,0,12,1')
   })
 
   it('escapes the filter option and apostrophes inside a quoted graph argument', () => {
