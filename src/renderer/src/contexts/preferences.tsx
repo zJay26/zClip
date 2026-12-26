@@ -109,6 +109,10 @@ export const PreferencesProvider: React.FC<React.PropsWithChildren> = ({ childre
     setPreferences((current) => ({ ...current, language: next }))
   }, [])
 
+  useLayoutEffect(() => {
+    void window.api?.setLanguage?.(preferences.language).catch((error) => console.warn('Menu language update failed:', error))
+  }, [preferences.language])
+
   const toggleTheme = useCallback(() => {
     setPreferences((current) => {
       const resolved = current.theme === 'system' ? (readSystemDark() ? 'dark' : 'light') : current.theme

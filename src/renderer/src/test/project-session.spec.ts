@@ -65,7 +65,8 @@ describe('media-time caption bindings', () => {
       { text: 'two three', startTime: 3, endTime: 5, clipId: id }])
     project().deleteClipsByIds(['a'], { closeGap: true })
     const after = project().subtitles
-    expect(after).toHaveLength(2)
+    // The entire fixed cue lies inside the three seconds removed by ripple delete.
+    expect(after.map(c => c.clipId)).toEqual([id])
     expect(after.find(c => c.clipId)).toMatchObject({ startTime: 0, endTime: 2, clipId: id,
       words: [{ text: 'two', startTime: 0 }, { text: 'three', startTime: 1 }] })
     expect(project().timelineDuration).toBe(7)

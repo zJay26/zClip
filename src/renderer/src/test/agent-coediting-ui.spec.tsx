@@ -113,7 +113,7 @@ describe('agent presence', () => {
     useProjectStore.setState({ clips: [clip, { ...clip, id: 'audio', track: 'audio' }], timelineDuration: 3 })
     project().addSubtitle({ id: 'sub', startTime: 0, endTime: 2, text: 'Caption' })
     const { container } = render(<Timeline seekTo={vi.fn()} />)
-    const blocks = [...Array.from(container.querySelectorAll('.timeline-clip')), screen.getByTitle('Caption')]
+    const blocks = [...Array.from(container.querySelectorAll('.timeline-clip')), screen.getByRole('button', { name: 'Caption' })]
     expect(blocks).toHaveLength(3)
     act(() => agent().ingestActivity(activity('complete', 'edit', { affectedClipIds: ['video', 'audio'], affectedSubtitleIds: ['sub'] })))
     blocks.forEach(block => expect(block).toHaveClass('ring-2', 'ring-accent/80'))

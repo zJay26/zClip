@@ -1,5 +1,5 @@
 import React from 'react'
-import { beforeEach, describe, expect, test } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { PreferencesProvider, usePreferences } from '@renderer/contexts/preferences'
 
@@ -25,6 +25,8 @@ describe('interface preferences', () => {
   })
 
   test('switches theme and language and persists both choices', () => {
+    const setLanguage = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(window, 'api', { value: { setLanguage }, configurable: true })
     const first = render(
       <PreferencesProvider>
         <PreferenceProbe />
@@ -42,6 +44,7 @@ describe('interface preferences', () => {
     expect(document.documentElement).toHaveAttribute('lang', 'en')
     expect(document.documentElement).not.toHaveClass('dark')
 
+    expect(setLanguage.mock.calls).toEqual([['zh-CN'], ['en']])
     first.unmount()
     render(
       <PreferencesProvider>
@@ -49,6 +52,7 @@ describe('interface preferences', () => {
       </PreferencesProvider>
     )
 
+    expect(setLanguage).toHaveBeenLastCalledWith('en')
     expect(screen.getByTestId('theme')).toHaveTextContent('light')
     expect(screen.getByTestId('language')).toHaveTextContent('en')
   })

@@ -15,8 +15,8 @@
 <p align="center">zClip 是一款面向 Windows 的免费开源本地视频剪辑器：素材不上传，常用剪辑和导出在自己的电脑上完成。</p>
 
 <p align="center">
-  <a href="https://github.com/zJay26/zClip/releases/latest"><img src="https://img.shields.io/github/v/release/zJay26/zClip?style=flat-square&label=版本" alt="最新版本" /></a>
-  <a href="https://github.com/zJay26/zClip/releases"><img src="https://img.shields.io/github/downloads/zJay26/zClip/total?style=flat-square&label=下载" alt="下载次数" /></a>
+  <a href="https://github.com/zJay26/zClip/releases/latest"><img src="https://img.shields.io/github/v/release/zJay26/zClip?style=flat-square&label=%E7%89%88%E6%9C%AC" alt="最新版本" /></a>
+  <a href="https://github.com/zJay26/zClip/releases"><img src="https://img.shields.io/github/downloads/zJay26/zClip/total?style=flat-square&label=%E4%B8%8B%E8%BD%BD" alt="下载次数" /></a>
   <a href="https://github.com/zJay26/zClip/actions/workflows/ci.yml"><img src="https://github.com/zJay26/zClip/actions/workflows/ci.yml/badge.svg" alt="CI 状态" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/zJay26/zClip?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -58,7 +58,7 @@
 
 <p align="center">
   <a href="https://github.com/zJay26/zClip/releases/download/{{TAG}}/{{SETUP_EXE}}">
-    <img src="https://img.shields.io/badge/下载_Windows_安装包-6D5DFB?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows 安装包" />
+    <img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Windows_%E5%AE%89%E8%A3%85%E5%8C%85-6D5DFB?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows 安装包" />
   </a>
 </p>
 
@@ -68,7 +68,7 @@
 
 ## 三步开始剪辑
 
-1. 打开 zClip，把视频或音频拖进窗口，也可以点击“打开文件”。
+1. 打开 zClip，把视频或音频拖进窗口，也可以点击“导入媒体”。
 2. 在时间线上分割、移动、裁剪片段，按需要调整画面、速度、音量、音调或转场。
 3. 点击右上角“导出”，选择格式和清晰度，等待本机处理完成。
 
@@ -85,20 +85,20 @@
 
 ### {{TAG}} 有什么新变化
 
-- 新增工具栏“软件更新”，默认在应用运行时每 6 小时检查正式版本，可随时关闭或手动检查
-- 发现新版本只提示，由用户选择是否下载、何时退出并安装，不强制更新
-- 支持选择并记住更新下载目录、查看版本说明、下载进度、取消和失败重试
-- 下载后和安装前校验 SHA-256，安装沿用未保存项目确认流程
+- 新增图片和独立标题、区域遮挡、限大小批量导出和预览代理。外部 AI 客户端可通过本地 MCP 服务试剪并检查合成画面。
+- 支持读取 v1 工程，新保存使用 v2。需要保留旧版可读的文件时，请先另存为。
+- 中文界面的原生菜单、文件选择框和导出预设随应用语言切换。
+- H.264 导出显示当前编码器和回退状态。兼容的原尺寸单片段可用 GPU 解码和编码，带字幕、转场或叠层的工程也可选择尝试硬件解码。
 
 ### 如何更新
 
-点击顶部向上箭头图标打开“软件更新”。首次运行或距上次检查已超过 6 小时时，会在启动约 10 秒后检查；其余时间按 6 小时间隔检查，关闭应用时不会唤醒或联网。可以取消勾选“每 6 小时自动检查更新”，手动检查仍然可用。
+在设置中打开“软件更新”。首次运行或距上次检查已超过 6 小时时，会在启动约 10 秒后检查；其余时间按 6 小时间隔检查，关闭应用时不会唤醒或联网。可以取消勾选“每 6 小时自动检查更新”，手动检查仍然可用。
 
 点击“选择…”配置下载目录，再点击“下载更新”。安装包保存在所选目录的独立子文件夹中，关闭设置窗口不会停止下载；可使用“取消下载”停止。下载完成后，点击“退出并安装”才会打开普通 Windows 安装向导，未保存项目会先询问是否保存。也可以稍后更新并继续使用当前版本。已下载文件会保留，重启应用后也可从下载目录手动运行安装包。
 
 自动检查仅访问本仓库的 GitHub Release 信息和安装包，不上传媒体或项目；剪辑与导出继续支持离线使用。v2.7.0 及更早版本需要先从 Release 手动安装一次，之后即可使用此功能。
 
-## 当前开发版的剪辑功能
+## 剪辑与批量导出
 
 - 视频和音频默认分别在同轨接续。可导入 PNG、JPEG、BMP、WebP 静态图片，默认显示 5 秒。拖动独立标题调整位置，给片段添加矩形马赛克或模糊。遮挡区域固定，分时处理可先分割片段。
 - 在设置中选择自动、540p、720p 或仅兼容性代理。预览可以降分辨率，导出始终读取原片。
@@ -154,7 +154,7 @@ zClip 适合日常快速剪辑，但暂时不以专业调色、复杂合成、�
 <details>
 <summary>旧的 .zclip 项目还能打开吗？</summary>
 
-当前开发版可以打开 v1 工程，缺少帧率设置时使用 30 FPS。重新保存采用 schema v2。若需用旧版继续编辑，请先另存副本。
+zClip 3.0 可以打开 v1 工程，缺少帧率设置时使用 30 FPS。重新保存采用 schema v2。若需用旧版继续编辑，请先另存副本。
 
 </details>
 
@@ -197,7 +197,7 @@ zClip 适合日常快速剪辑，但暂时不以专业调色、复杂合成、�
 
 ### 环境要求
 
-- Node.js 22.12+
+- Node.js 22.13+（22.x）或 24+
 - npm 10+
 - Windows 10/11 x64
 

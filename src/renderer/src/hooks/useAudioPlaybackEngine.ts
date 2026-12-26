@@ -11,10 +11,11 @@ import {
   timelineTimeToMediaTime,
   type ClipTimelineRange
 } from '../../../shared/timeline-utils'
-import { getEffectiveTimelineAudioClips } from '../../../shared/audio-utils'
+import { getEffectiveTimelineAudioClips, groupAudioFadesByClip } from '../../../shared/audio-utils'
 import { toMediaUrl } from '../lib/utils'
 import { translate } from '../contexts/preferences'
 import { getPreviewGain, useUiStore } from '../stores/ui-store'
+import { useProjectStore } from '../stores/project-store'
 
 interface UseAudioPlaybackEngineOptions {
   clips: TimelineClip[]
@@ -113,6 +114,7 @@ export function useAudioPlaybackEngine({
 } {
   const audioContextRef = useRef<AudioContext | null>(null)
   const masterGainRef = useRef<GainNode | null>(null)
+  const mediaCacheRevision = useProjectStore((state) => state.mediaCacheRevision)
   const controllersRef = useRef<Map<string, NativeAudioController>>(new Map())
   const pitchProxyRef = useRef<Map<string, PitchProxyState>>(new Map())
   const pitchLoadingRef = useRef<
@@ -126,15 +128,7 @@ export function useAudioPlaybackEngine({
     Map<string, { speedRate: number; pitchPercent: number; playbackPath: string }>
   >(new Map())
 
-  const fadesByClip = useMemo(() => {
-    const result = new Map<string, AudioFadeSegment[]>()
-    audioFades.forEach((fade) => {
-      const current = result.get(fade.clipId)
-      if (current) current.push(fade)
-      else result.set(fade.clipId, [fade])
-    })
-    return result
-  }, [audioFades])
+  const fadesByClip = useMemo(() => groupAudioFadesByClip(audioFades), [audioFades])
 
   const effectiveAudioIds = useMemo(
     () => new Set(getEffectiveTimelineAudioClips(clips).map((clip) => clip.id)),
@@ -410,6 +404,16 @@ export function useAudioPlaybackEngine({
       controller.audio.pause()
     })
   }, [])
+
+  useEffect(() => {
+    pitchProxyRef.current.clear()
+    pitchLoadingRef.current.clear()
+    pitchFailureRef.current.clear()
+    controllersRef.current.forEach(disposeController)
+    controllersRef.current.clear()
+    lastTimelineTimeRef.current.clear()
+    lastParamsRef.current.clear()
+  }, [mediaCacheRevision])
 
   useEffect(() => {
     const clipsById = new Map(clips.map((clip) => [clip.id, clip]))

@@ -94,7 +94,14 @@ function assColor(rgb: string, opacity = 100): string {
   return `&H${alpha}${rgb.slice(5, 7)}${rgb.slice(3, 5)}${rgb.slice(1, 3)}`.toUpperCase()
 }
 
+// Keep the default caption legible on small source canvases. Explicit size and margin choices stay in pixels.
+export function fitDefaultCaption(style: SubtitleStyle, height: number): SubtitleStyle {
+  if (height >= 540 || style.fontSize !== DEFAULT_SUBTITLE_STYLE.fontSize || style.marginV !== DEFAULT_SUBTITLE_STYLE.marginV) return style
+  return { ...style, fontSize: Math.max(10, Math.round(style.fontSize * height / 540)), marginV: Math.round(style.marginV * height / 540) }
+}
+
 export function serializeAss(cues: SubtitleCue[], style: SubtitleStyle, canvasWidth: number, canvasHeight: number): string {
+  style = fitDefaultCaption(style, canvasHeight)
   const primary = assColor(style.fontColor)
   const back = assColor(style.backgroundColor, style.backgroundOpacity)
   const boxed = style.backgroundOpacity > 0

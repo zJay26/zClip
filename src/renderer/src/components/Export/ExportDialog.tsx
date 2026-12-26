@@ -4,11 +4,11 @@
 // ============================================================
 
 import React, { useEffect, useRef, useState } from 'react'
-import { useExport, type ExportScope } from '../../hooks/useExport'
+import { pipelineNote, useExport, type ExportScope } from '../../hooks/useExport'
 import { useProjectStore } from '../../stores/project-store'
 import { useShallow } from 'zustand/react/shallow'
 import type {
-  ExportCustomOptions,
+  ExportAcceleration, ExportCustomOptions,
   ExportFormat,
   GifDither,
   GifLoopMode,
@@ -75,16 +75,19 @@ const AUDIO_FORMATS: FormatOption[] = [
   { value: 'flac', name: 'FLAC', detail: '无损压缩', detailEn: 'Lossless' }
 ]
 
+const HARDWARE_ENCODER_NAMES: Record<string, string> = {
+  h264_nvenc: 'NVIDIA NVENC', h264_qsv: 'Intel Quick Sync', h264_amf: 'AMD AMF'
+}
 const H264_PRESETS: { value: H264Preset; label: string }[] = [
-  { value: 'ultrafast', label: 'ultrafast' },
-  { value: 'superfast', label: 'superfast' },
-  { value: 'veryfast', label: 'veryfast' },
-  { value: 'faster', label: 'faster' },
-  { value: 'fast', label: 'fast' },
-  { value: 'medium', label: 'medium' },
-  { value: 'slow', label: 'slow' },
-  { value: 'slower', label: 'slower' },
-  { value: 'veryslow', label: 'veryslow' }
+  { value: 'ultrafast', label: '最快' },
+  { value: 'superfast', label: '超快' },
+  { value: 'veryfast', label: '很快' },
+  { value: 'faster', label: '较快' },
+  { value: 'fast', label: '快' },
+  { value: 'medium', label: '中等' },
+  { value: 'slow', label: '慢' },
+  { value: 'slower', label: '较慢' },
+  { value: 'veryslow', label: '很慢' }
 ]
 
 const DEFAULT_CUSTOM_OPTIONS: ExportCustomOptions = {
@@ -230,6 +233,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
   const [gifLoop, setGifLoop] = useState<GifLoopMode>('infinite')
   const [exportMode, setExportMode] = useState<ExportMode>('timeline')
   const [rows, setRows] = useState<RangeRow[]>([])
+  const [acceleration, setAcceleration] = useState<ExportAcceleration>('auto')
   const [limitSize, setLimitSize] = useState(false)
   const [sizeText, setSizeText] = useState('25')
   const sizeMode = limitSize && supportsTargetSize(format)
@@ -377,7 +381,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
       scope = { mode: 'selection' }
     } else if (exportMode === 'range') {
       const startTime = parseTime(rangeStartText)
-      const endTime = parseTime(rangeEndText)
+      const endTime = rangeEndText === formatTime(timelineDuration) ? timelineDuration : parseTime(rangeEndText)
       if (startTime === null || endTime === null || endTime <= startTime) {
         return
       }
@@ -392,7 +396,8 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
       scope,
       customOptions,
       hasSubtitles && !effectiveAudioOnly ? subtitleMode : undefined,
-      sizeMode ? Number(sizeText) : undefined
+      sizeMode ? Number(sizeText) : undefined,
+      h264Format && !effectiveAudioOnly && !sizeMode ? acceleration : undefined
     )
     if (!started) {
       setStep('configure')
@@ -405,7 +410,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
   }
 
   const parsedRangeStart = parseTime(rangeStartText)
-  const parsedRangeEnd = parseTime(rangeEndText)
+  const parsedRangeEnd = rangeEndText === formatTime(timelineDuration) ? timelineDuration : parseTime(rangeEndText)
   const rangeValid =
     exportMode !== 'range' ||
     (parsedRangeStart !== null &&
@@ -430,6 +435,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
     (exportMode !== 'batch' || batchValid) &&
     rangeValid &&
     (exportMode !== 'selection' || selectedClipIds.length > 0)
+  const pipeline = exportProgress?.pipeline
   const progressPercentText = exportProgress ? `${exportProgress.percent.toFixed(1)}%` : t('准备中…', 'Preparing…')
   const speedValue = parseSpeedValue(exportProgress?.speed)
   const progressSpeedText = speedValue
@@ -579,6 +585,21 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
               </div>
             )}
 
+            {h264Format && !effectiveAudioOnly && !sizeMode && (
+              <label className="block space-y-1 text-xs text-text-secondary">
+                <span>{t('视频硬件加速', 'Video acceleration')}</span>
+                <select className="ui-input w-full" value={acceleration}
+                  onChange={(event) => setAcceleration(event.target.value as ExportAcceleration)}>
+                  <option value="auto">{t('自动（优先硬件编码）', 'Auto (prefer hardware encoding)')}</option>
+                  <option value="prefer-hardware-decode">{t('含滤镜时也尝试硬件解码', 'Try hardware decoding with filters too')}</option>
+                  <option value="software">{t('仅使用 CPU', 'CPU only')}</option>
+                </select>
+                {acceleration === 'prefer-hardware-decode' && <span className="block text-text-muted">
+                  {t('字幕、转场和多轨画面仍由 CPU 合成。传回内存的开销因设备而异。',
+                    'Subtitles, transitions and layers use CPU compositing. Frame transfer costs vary by device.')}
+                </span>}
+              </label>
+            )}
             {exportMode === 'batch' && <>
               <BatchRanges rows={rows} onChange={setRows} valid={batchValid} />
               {batchResult?.files.map((file,i) => file.error && <p role="alert" key={file.outputPath} className="text-xs text-danger">
@@ -639,7 +660,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   )}
                   {showCustomH264Preset && (
                     <label>
-                      <span className="mb-1 block text-[11px] text-text-muted">H.264 preset</span>
+                      <span className="mb-1 block text-[11px] text-text-muted">{t('H.264 编码速度预设', 'H.264 preset')}</span>
                       <select
                         className="ui-input w-full"
                         value={customOptions.h264Preset ?? 'medium'}
@@ -649,7 +670,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                       >
                         {H264_PRESETS.map((preset) => (
                           <option key={preset.value} value={preset.value}>
-                            {preset.label}
+                            {t(preset.label, preset.value)}
                           </option>
                         ))}
                       </select>
@@ -657,7 +678,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   )}
                   {showCustomVp9CpuUsed && (
                     <label>
-                      <span className="mb-1 block text-[11px] text-text-muted">VP9 CPU-used</span>
+                      <span className="mb-1 block text-[11px] text-text-muted">{t('VP9 编码速度等级', 'VP9 CPU-used')}</span>
                       <input
                         type="number"
                         min={0}
@@ -854,6 +875,19 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
             <span className="text-xs font-medium text-text-secondary">{exportMode === 'batch' && batchNumber > 0 && `${batchNumber}/${rows.length} · `}{t('正在导出，请保持窗口打开', 'Exporting — keep this window open')}</span>
             <span className="text-[28px] font-semibold leading-none tracking-[-0.03em] tabular-nums text-text-primary">{progressPercentText}</span>
           </div>
+            {pipeline && (
+              <div className="space-y-1 rounded-md border border-border px-3 py-2 text-xs text-text-secondary" role="status">
+                <p>{exportProgress?.starting ? t('正在启动编码器', 'Starting encoder') : t('当前编码器', 'Current encoder')}
+                  {' · '}{HARDWARE_ENCODER_NAMES[pipeline.encoder] ?? t('CPU 软件编码', 'CPU software encoding')}
+                  {' · '}<strong className="text-text-primary">{pipeline.encoder}</strong>
+                </p>
+                {pipeline.decoder !== 'none' && <p>
+                  {t('视频解码', 'Video decoding')}{' · '}{pipeline.decoder === 'software' ? 'CPU' : pipeline.decoder.toUpperCase()}
+                  {'　'}{t('画面滤镜', 'Video filters')}{' · '}{pipeline.pixelFilters ? 'CPU' : t('无需像素合成', 'No pixel compositing')}
+                </p>}
+                {pipeline.reason && <p>{pipelineNote(pipeline.reason)}</p>}
+              </div>
+            )}
           <ProgressBar value={exportProgress?.percent ?? 0} className="mt-3 h-2" />
           <div className="mt-4 grid grid-cols-2 gap-2.5">
             <Stat label={t('处理速度（相对实时）', 'Processing speed (vs. real time)')} value={progressSpeedText} />

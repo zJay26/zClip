@@ -4,6 +4,8 @@ All notable changes to zClip are documented in this file.
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-26
+
 ### Added
 
 - Support still images, draggable titles, fixed mosaic and blur regions, and selectable playback proxies.
@@ -31,6 +33,25 @@ All notable changes to zClip are documented in this file.
 
 - Fix inspector sliders painting their fill across the whole 24px hit area instead of the 4px track.
 - Keep timeline clip labels readable over thumbnails and waveforms in the light theme.
+
+## [2.10.2] - 2026-12-02
+
+- Match exported transition frames to preview timing, including excerpts starting inside a transition.
+- Move and trim subtitles when closing timeline gaps or ripple-deleting clips.
+
+## [2.10.1] - 2026-12-01
+
+- Preserve clip links, mute settings and transitions during editing, and protect newer edits during asynchronous project operations.
+- Fix media previews, cache rebuilding, audio range and GIF exports. Reduce export setup time for transition-heavy timelines.
+
+## [2.10.0] - 2026-11-30
+
+- Native menus, file pickers and export presets follow the interface language.
+- H.264 exports show the active encoder and fallback status. Eligible single clips can use hardware decoding and encoding. Filtered timelines can opt into hardware decoding while keeping CPU compositing.
+
+## [2.9.0] - 2026-11-28
+
+- Add offline manual subtitle editing, timed previews and caption burn-in for timeline, selection and range exports. Existing schema v1 projects remain compatible.
 
 ## [2.7.0] - 2026-09-07
 

@@ -3,15 +3,36 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-li
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import Dialog from '../components/ui/Dialog'
 import { useTimelineZoom } from '../components/Timeline/useTimelineZoom'
+import { useSnap } from '../components/Timeline/useSnap'
 import { TIMELINE_TAIL_PX } from '../components/Timeline/timeline-constants'
 import TimelineRuler from '../components/Timeline/TimelineRuler'
-import { formatTime } from '../lib/utils'
+import { formatTime, parseTime } from '../lib/utils'
 import Timeline from '../components/Timeline/Timeline'
 import { useProjectStore } from '../stores/project-store'
 
 afterEach(() => { cleanup(); useProjectStore.getState().reset(); vi.unstubAllGlobals() })
 
 describe('editor focus and timeline fit', () => {
+  test('time input carries rounded minutes and rejects incomplete numbers', () => {
+    expect(formatTime(59.999)).toBe('01:00.00')
+    expect(parseTime('01:00.00')).toBe(60)
+    for (const invalid of ['00:60', '123junk', '-1', '1:2.3.4']) expect(parseTime(invalid)).toBeNull()
+    expect(parseTime('.25')).toBe(0.25)
+  })
+
+  test('dragging snaps to the playhead and another clip sharing the excluded edge', () => {
+    const info = { filePath: '/clip.mp4', duration: 4, width: 640, height: 360, fps: 30,
+      videoCodec: 'h264', audioCodec: '', hasVideo: true, hasAudio: false, sampleRate: 0, fileSize: 1 }
+    useProjectStore.setState({ currentTime: 2, clips: ['left', 'right'].map((id, i) => ({
+      id, groupId: id, startTime: i * 4, duration: 4, filePath: info.filePath, track: 'video', trackIndex: 0, mediaInfo: info
+    })) })
+    const { result } = renderHook(() => useSnap())
+    for (const point of [2, 4]) {
+      act(() => expect(result.current.checkSnap(point + 0.01, 100, 'left')).toEqual({ time: point, snapped: true }))
+      act(() => result.current.clearSnapLine())
+    }
+    act(() => expect(result.current.checkSnap(0.01, 100, 'left').snapped).toBe(false))
+  })
   test('late clips remain visible when a multi-hour timeline is fitted', () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
     useProjectStore.getState().reset()

@@ -1,3 +1,5 @@
+import { remapUnboundCaptions } from './project-captions'
+import { refreshPlaybackProxies } from '../lib/playback-proxy'
 // ============================================================
 // Zustand Store — 项目状态管理
 // 单一 store 覆盖项目、播放、操作、导出所有状态
@@ -228,8 +230,8 @@ function normalizeProjectSettings(settings?: ProjectSettings): ProjectSettings {
     canvas: {
       ...defaults.canvas,
       ...(settings?.canvas || {}),
-      width: Math.max(16, Math.round(settings?.canvas?.width || defaults.canvas.width)),
-      height: Math.max(16, Math.round(settings?.canvas?.height || defaults.canvas.height)),
+      width: clampNumber(Math.round(settings?.canvas?.width ?? defaults.canvas.width), 16, 16384),
+      height: clampNumber(Math.round(settings?.canvas?.height ?? defaults.canvas.height), 16, 16384),
       backgroundColor: settings?.canvas?.backgroundColor || defaults.canvas.backgroundColor
     }
   }
@@ -240,10 +242,13 @@ function normalizeOperationsForClip(
   operations?: MediaOperation[]
 ): MediaOperation[] {
   const defaults = createDefaultOperations(clip.duration)
-  if (!operations || operations.length === 0) return defaults
+  const { min, max } = getClipTrimBounds(clip)
   return defaults.map((defaultOp) => {
-    const existing = operations.find((op) => op.type === defaultOp.type)
-    return existing || defaultOp
+    const existing = operations?.find((op) => op.type === defaultOp.type)
+    if (existing) return existing
+    return defaultOp.type === 'trim'
+      ? { ...defaultOp, params: { startTime: min, endTime: max } }
+      : defaultOp
   })
 }
 
@@ -467,6 +472,21 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
   sourceFile: null,
   mediaInfo: null,
   loading: false,
+  mediaCacheRevision: 0,
+  refreshMediaAfterCacheClear: () => {
+      set((state) => ({
+        mediaCacheRevision: state.mediaCacheRevision + 1,
+        projectDirty: state.projectDirty,
+        clips: state.clips.map((clip) => ({
+          ...clip,
+          mediaInfo: { ...clip.mediaInfo, playbackPath: clip.filePath, playbackIsProxy: false }
+        })),
+        mediaInfo: state.mediaInfo
+          ? { ...state.mediaInfo, playbackPath: state.mediaInfo.filePath, playbackIsProxy: false }
+          : null
+      }))
+      void refreshPlaybackProxies()
+  },
   loadingProject: false,
   cancelProjectLoad: loader.cancel,
   error: null,
@@ -677,8 +697,6 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
     const clip = getSelectedClip(clips, clipId)
     if (!clip) return
 
-    const clipOperations =
-      operationsByClip[clipId] || createDefaultOperations(clip.duration)
 
     const expandLinked = (ids: string[]): string[] => {
       const expanded = new Set(ids)
@@ -724,23 +742,25 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
       }
     }
 
+    const primary = nextSelectedIds.includes(clipId) ? clip : getSelectedClip(clips, nextSelectedIds[0]) ?? clip
+    const clipOperations = operationsByClip[primary.id] || createDefaultOperations(primary.duration)
     set({
       selectedTransitionId: null,
-      selectedClipId: clipId,
+      selectedClipId: primary.id,
       selectedClipIds: nextSelectedIds,
-      lastSelectedClipId: clipId,
-      sourceFile: clip.filePath,
-      mediaInfo: clip.mediaInfo,
-      duration: clip.duration,
+      lastSelectedClipId: primary.id,
+      sourceFile: primary.filePath,
+      mediaInfo: primary.mediaInfo,
+      duration: primary.duration,
       operations: clipOperations,
-      operationsByClip: operationsByClip[clipId] ? operationsByClip : {
+      operationsByClip: operationsByClip[primary.id] ? operationsByClip : {
         ...operationsByClip,
-        [clipId]: clipOperations
+        [primary.id]: clipOperations
       },
       projectDirty: get().projectDirty
     })
 
-    setDocumentTitle(clip.filePath, clips.length)
+    setDocumentTitle(primary.filePath, clips.length)
   },
 
   selectTransition: (transitionId) => {
@@ -754,7 +774,7 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
   },
 
   addVideoTrack: () =>
-    set((state) => ({ videoTrackCount: Math.min(state.videoTrackCount + 1, 16) })),
+    set((state) => state.videoTrackCount >= 16 ? state : ({ ...historyForEdit(state), videoTrackCount: state.videoTrackCount + 1 })),
   removeVideoTrack: () =>
     set((state) => {
       const nextCount = Math.max(state.videoTrackCount - 1, 1)
@@ -777,6 +797,7 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
       )
       const timelineDuration = getTimelineDuration(resolvedClips, state.operationsByClip)
       return {
+        ...historyForEdit(state),
         videoTrackCount: nextCount,
         clips: resolvedClips,
         transitions: normalizeTransitions(state.transitions, resolvedClips, state.operationsByClip),
@@ -785,7 +806,7 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
       }
     }),
   addAudioTrack: () =>
-    set((state) => ({ audioTrackCount: Math.min(state.audioTrackCount + 1, 16) })),
+    set((state) => state.audioTrackCount >= 16 ? state : ({ ...historyForEdit(state), audioTrackCount: state.audioTrackCount + 1 })),
   removeAudioTrack: () =>
     set((state) => {
       const nextCount = Math.max(state.audioTrackCount - 1, 1)
@@ -808,6 +829,7 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
       )
       const timelineDuration = getTimelineDuration(resolvedClips, state.operationsByClip)
       return {
+        ...historyForEdit(state),
         audioTrackCount: nextCount,
         clips: resolvedClips,
         audioFades: normalizeAudioFades(state.audioFades, resolvedClips, state.operationsByClip),
@@ -1049,6 +1071,8 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
         return state
       }
       const selectedIdSet = new Set(state.selectedClipIds)
+      const linked = new Set(state.clips.filter(c => selectedIdSet.has(c.id) && state.linkedGroups[c.groupId] !== false).map(c => c.groupId))
+      for (const clip of state.clips) if (linked.has(clip.groupId)) selectedIdSet.add(clip.id)
       const selectedClips = state.clips.filter((clip) => selectedIdSet.has(clip.id))
       if (selectedClips.length === 0) {
         return state
@@ -1334,6 +1358,7 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
     }))
     return {
       clips, playing: false,
+      subtitles: remapUnboundCaptions(state.subtitles, remapTime),
       currentTime: remapTime(state.currentTime),
       timelineDuration: getTimelineDuration(clips, state.operationsByClip),
       transitions: normalizeTransitions(state.transitions, clips, state.operationsByClip),
@@ -1380,6 +1405,7 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
 
     set({
       clips: resolvedClips,
+      ...(gaps.length && { subtitles: remapUnboundCaptions(state.subtitles, remapTime) }),
       transitions: normalizeTransitions(state.transitions.filter(
         (item) => !removeSet.has(item.leftClipId) && !removeSet.has(item.rightClipId)
       ), resolvedClips, newOpsByClip),
@@ -1649,7 +1675,11 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
 
   setTransform: (params, options) => {
     const { selectedClipId, setClipOperationById } = get()
-    if (selectedClipId) setClipOperationById(selectedClipId, 'transform', params, undefined, options)
+    if (selectedClipId) setClipOperationById(selectedClipId, 'transform', {
+      ...params,
+      ...(params.x !== undefined && { x: clampNumber(params.x, -2000, 2000) }),
+      ...(params.y !== undefined && { y: clampNumber(params.y, -2000, 2000) })
+    }, undefined, options)
   },
 
   setFade: (params, options) => {
@@ -1807,14 +1837,14 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
     set((state) => {
       const historyPast = historyPastForEdit(state, options)
       return {
-        projectSettings: {
+        projectSettings: normalizeProjectSettings({
           ...state.projectSettings,
           ...settings,
           canvas: {
             ...state.projectSettings.canvas,
             ...(settings.canvas || {})
           }
-        },
+        }),
         historyPast,
         historyFuture: options?.recordHistory === false ? state.historyFuture : []
       }

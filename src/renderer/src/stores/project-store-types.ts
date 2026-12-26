@@ -92,6 +92,8 @@ export interface ProjectStore {
   sourceFile: string | null
   mediaInfo: MediaInfo | null
   loading: boolean
+  mediaCacheRevision: number
+  refreshMediaAfterCacheClear: () => void
   loadingProject: boolean
   cancelProjectLoad: () => void
   error: string | null

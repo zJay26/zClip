@@ -8,17 +8,13 @@ import { agentApi, transcriptApi } from './agent'
 import type {
   MediaInfo,
   ProxyMode,
-  MediaOperation,
-  AudioFadeSegment,
+  AppLanguage,
   CacheStats,
-  ExportOptions,
-  SubtitleCue,
-  SubtitleStyle,
+  ExportPayload,
   ExportProgress,
+  ExportPipeline,
   ProjectData,
   RecentProject,
-  TimelineClip,
-  TimelineTransition,
   TimelinePreviewOptions,
   TimelinePreviewResult
 } from '../shared/types'
@@ -60,24 +56,15 @@ export interface ElectronAPI extends AgentAPI {
   exportBatch: (payload: ExportBatchRequest) => Promise<ExportBatchResult>
   onBatchItem: (callback: (index: number) => void) => () => void
   showSaveDialog: (defaultName: string) => Promise<string | null>
-  startExport: (payload: {
-    mediaInfo?: MediaInfo
-    operations?: MediaOperation[]
-    clips?: TimelineClip[]
-    operationsByClip?: Record<string, MediaOperation[]>
-    transitions?: TimelineTransition[]
-    audioFades?: AudioFadeSegment[]
-    subtitles?: SubtitleCue[]
-    subtitleStyle?: SubtitleStyle
-    exportOptions: ExportOptions
-  }) => Promise<{ success: boolean; error?: string }>
+  startExport: (payload: ExportPayload) => Promise<{ success: boolean; error?: string }>
   cancelExport: () => void
   /** Reveal the most recently completed export in the file manager. */
   revealLastExport: () => Promise<boolean>
   onExportProgress: (callback: (progress: ExportProgress) => void) => () => void
-  onExportComplete: (callback: (outputPath: string) => void) => () => void
+  onExportComplete: (callback: (outputPath: string, pipeline?: ExportPipeline) => void) => () => void
   onExportError: (callback: (error: string) => void) => () => void
   onOpenFile: (callback: (filePaths: string[]) => void) => () => void
+  setLanguage: (language: AppLanguage) => Promise<void>
   rendererReady: () => void
   setWindowTheme: (theme: WindowThemePreference) => void
   onAppCloseRequest: (callback: () => Promise<AppCloseDecision>) => () => void
@@ -177,8 +164,8 @@ const api: ElectronAPI = {
   },
 
   onExportComplete: (callback) => {
-    const handler = (_event: Electron.IpcRendererEvent, outputPath: string): void => {
-      callback(outputPath)
+    const handler = (_event: Electron.IpcRendererEvent, outputPath: string, pipeline?: ExportPipeline): void => {
+      callback(outputPath, pipeline)
     }
     ipcRenderer.on(IPC_CHANNELS.EXPORT_COMPLETE, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.EXPORT_COMPLETE, handler)
@@ -200,6 +187,7 @@ const api: ElectronAPI = {
     return () => ipcRenderer.removeListener(IPC_CHANNELS.OPEN_FILE, handler)
   },
 
+  setLanguage: (language) => ipcRenderer.invoke(IPC_CHANNELS.SET_LANGUAGE, language),
   rendererReady: () => ipcRenderer.send(IPC_CHANNELS.RENDERER_READY),
 
   setWindowTheme: (theme) => ipcRenderer.send(IPC_CHANNELS.APP_SET_WINDOW_THEME, theme),

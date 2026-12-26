@@ -13,7 +13,7 @@
 
 ## 修改代码
 
-环境要求：Windows 10/11 x64、Node.js 22.12+、npm 10+。
+环境要求：Windows 10/11 x64、Node.js 22.13+（22.x）或 24+、npm 10+。
 
 ```bash
 npm install

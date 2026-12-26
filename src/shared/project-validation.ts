@@ -84,7 +84,7 @@ export function isMediaInfo(value: unknown): value is MediaInfo {
     (!hasVideo || (value.width > 0 && value.height > 0 && value.fps > 0 && value.videoCodec.length > 0)) &&
     (!hasAudio || (value.sampleRate > 0 && value.audioCodec.length > 0)) &&
     optionalString(value.containerFormat, 256) && optionalString(value.pixelFormat, 128) &&
-    (value.rotation === undefined || [0, 90, 180, 270].includes(Number(value.rotation))) &&
+    (value.rotation === undefined || typeof value.rotation === 'number' && [0, 90, 180, 270].includes(value.rotation)) &&
     (value.isVariableFrameRate === undefined || typeof value.isVariableFrameRate === 'boolean') &&
     (value.sampleAspectRatio === undefined || (typeof value.sampleAspectRatio === 'string' && value.sampleAspectRatio.length <= 64)) &&
     (value.colorSpace === undefined || (typeof value.colorSpace === 'string' && value.colorSpace.length <= 128)) &&
@@ -109,8 +109,8 @@ export function isMediaOperation(value: unknown): value is MediaOperation {
     case 'speed': case 'volume': case 'pitch': case 'fade': return true
     case 'transform':
       return (
-        ['contain', 'cover', 'stretch'].includes(String(params.fit)) &&
-        [0, 90, 180, 270].includes(Number(params.rotation)) &&
+        typeof params.fit === 'string' && ['contain', 'cover', 'stretch'].includes(params.fit) &&
+        typeof params.rotation === 'number' && [0, 90, 180, 270].includes(params.rotation) &&
         typeof params.flipX === 'boolean' && typeof params.flipY === 'boolean'
       )
     default: return false
@@ -123,7 +123,7 @@ export function isTimelineClip(value: unknown): value is TimelineClip {
       typeof value.filePath !== 'string' || value.filePath.length === 0 || value.filePath.length > 32_768 || value.filePath.includes('\0') ||
       !isSupportedMediaExtension(value.filePath) ||
       !finite(value.startTime, 0, 60 * 60 * 24 * 365) || !finite(value.duration, 0.001, 60 * 60 * 24 * 365) ||
-      !TRACK_TYPES.has(String(value.track)) || !finite(value.trackIndex, 0, 64) || !Number.isInteger(value.trackIndex) ||
+      typeof value.track !== 'string' || !TRACK_TYPES.has(value.track) || !finite(value.trackIndex, 0, 64) || !Number.isInteger(value.trackIndex) ||
       (value.embeddedAudioEnabled !== undefined && typeof value.embeddedAudioEnabled !== 'boolean') ||
       !isMediaInfo(value.mediaInfo) || value.mediaInfo.filePath !== value.filePath ||
       isImagePath(value.filePath) !== !!value.mediaInfo.isImage) return false
@@ -142,8 +142,8 @@ export function isTimelineTransition(value: unknown): value is TimelineTransitio
 
 export function isAudioFadeSegment(value: unknown): value is AudioFadeSegment {
   return object(value) && validId(value.id) && validId(value.clipId) &&
-    (value.kind === 'in' || value.kind === 'out') && finite(value.startOffset, 0, 3600) &&
-    finite(value.endOffset, value.startOffset as number, 3600) && value.endOffset > value.startOffset
+    (value.kind === 'in' || value.kind === 'out') && finite(value.startOffset, 0, 10 * 365 * 86400) &&
+    finite(value.endOffset, value.startOffset as number, 10 * 365 * 86400) && value.endOffset > value.startOffset
 }
 
 export const MAX_SUBTITLE_CUES = 20_000
@@ -208,6 +208,12 @@ export function isProjectData(value: unknown): value is ProjectData {
   if (value.clips.length > 10_000 || !value.clips.every(isTimelineClip)) return false
   if (!object(value.operationsByClip) || !object(value.linkedGroups)) return false
   const clipIds = new Set(value.clips.map((item) => item.id))
+  // Older single-lane files have no style metadata or overlapping text layers.
+  if (value.schemaVersion === 1 && !value.subtitleStyle && Array.isArray(value.subtitles)) {
+    const legacy = value.subtitles as SubtitleCue[]
+    if (legacy.length > 2000 || legacy.some((cue,i) =>
+      cue.text.length > 500 || (i > 0 && cue.startTime < legacy[i - 1].endTime))) return false
+  }
   if (value.boundSubtitleSources !== undefined && (!isSubtitleCueList(value.boundSubtitleSources) ||
     value.boundSubtitleSources.some(c => !c.clipId || !clipIds.has(c.clipId)))) return false
   if (clipIds.size !== value.clips.length) return false

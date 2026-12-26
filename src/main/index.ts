@@ -3,6 +3,7 @@ import { join, isAbsolute, normalize, extname } from 'path'
 import { existsSync, statSync } from 'fs'
 import { fileURLToPath } from 'url'
 import { is } from '@electron-toolkit/utils'
+import { installApplicationMenu, nativeText } from './application-menu'
 import { registerAllHandlers } from './ipc'
 import { initializeAgentManager, stopAgentManager } from './ipc/agent'
 import { IPC_CHANNELS } from '../shared/types'
@@ -14,7 +15,7 @@ import {
 import { enforceCachePolicies } from './services/cache-manager'
 import { cancelAllMediaJobs } from './services/media-job-manager'
 import { cancelExport } from './services/export-service'
-import { createLocalMediaResponse } from './local-media-response'
+import { createLocalMediaResponse, getLocalMediaOrigins } from './local-media-response'
 import { isSupportedMediaExtension } from '../shared/media-formats'
 import {
   assertTrustedIpcEvent,
@@ -89,7 +90,7 @@ async function shutdownAndQuit(): Promise<void> {
 function requestAppClose(): void {
   if (!mainWindow || mainWindow.isDestroyed() || closeRequestPending) return
   closeRequestPending = true
-  mainWindow.webContents.send(IPC_CHANNELS.APP_CLOSE_REQUEST)
+  if (rendererReady) mainWindow.webContents.send(IPC_CHANNELS.APP_CLOSE_REQUEST)
 }
 
 ipcMain.on(IPC_CHANNELS.APP_CLOSE_RESPONSE, async (event, decision: AppCloseDecision) => {
@@ -123,13 +124,15 @@ ipcMain.on(IPC_CHANNELS.RENDERER_READY, (event) => {
     console.warn('Rejected renderer ready signal:', event.senderFrame?.url, error)
     return
   }
+  if (rendererReady) return
   rendererReady = true
   if (pendingOpenFiles.length > 0) {
     const uniqueFiles = Array.from(new Set(pendingOpenFiles))
     pendingOpenFiles.length = 0
     sendOpenFiles(uniqueFiles)
   }
-  if (smokeTestMode) requestAppClose()
+  if (closeRequestPending) event.sender.send(IPC_CHANNELS.APP_CLOSE_REQUEST)
+  else if (smokeTestMode) requestAppClose()
 })
 
 function extractFilePaths(argv: string[]): string[] {
@@ -304,9 +307,9 @@ function createWindow(): void {
     try {
       const result = await dialog.showMessageBox(mainWindow, {
         type: 'warning',
-        title: 'zClip 无响应',
-        message: '渲染界面暂时无响应。可以继续等待，或强制退出并在下次启动时尝试恢复自动保存。',
-        buttons: ['继续等待', '强制退出'],
+        title: nativeText('zClip 无响应', 'zClip is not responding'),
+        message: nativeText('渲染界面暂时无响应。可以继续等待，或强制退出并在下次启动时尝试恢复自动保存。', 'Wait for the editor to respond or force quit and recover your autosave next time.'),
+        buttons: [nativeText('继续等待', 'Wait'), nativeText('强制退出', 'Force quit')],
         defaultId: 0,
         cancelId: 0,
         noLink: true
@@ -379,11 +382,18 @@ function createWindow(): void {
 
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock || isQuitting) return
+  installApplicationMenu('zh-CN')
+  ipcMain.handle(IPC_CHANNELS.SET_LANGUAGE, (event, language: unknown) => {
+    assertTrustedIpcEvent(event)
+    if (language !== 'zh-CN' && language !== 'en') throw new Error('不支持的界面语言')
+    installApplicationMenu(language)
+  })
   void enforceCachePolicies()
   protocol.handle('zclip-app', (request) =>
     createRendererAssetResponse(join(__dirname, '../renderer'), request)
   )
   // Register custom protocol to serve local media files safely.
+  const allowedOrigins = getLocalMediaOrigins(is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined)
   protocol.handle('local-media', async (request) => {
     try {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -400,10 +410,6 @@ app.whenReady().then(async () => {
           ? decodedUrlPath.slice(1)
           : decodedUrlPath
       const authorizedPath = await assertAuthorizedMediaPath(decodedPath)
-      const allowedOrigins = new Set(['null', new URL(PRODUCTION_RENDERER_URL).origin])
-      if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-        allowedOrigins.add(new URL(process.env['ELECTRON_RENDERER_URL']).origin)
-      }
       return await createLocalMediaResponse(authorizedPath, request, allowedOrigins)
     } catch (error) {
       console.error('Failed to load local media:', error)

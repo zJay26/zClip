@@ -79,6 +79,20 @@ describe('project validation', () => {
     expect(sanitized.clips[0].embeddedAudioEnabled).toBe(false)
   })
 
+  it('accepts legacy projects and adjacent subtitle cues; rejects malformed lanes', () => {
+    const value = project()
+    const a = { id: 'a', startTime: 0, endTime: 1, text: '第一行\nSecond line' }
+    const b = { id: 'b', startTime: 1, endTime: 1.5, text: '100% {literal}' }
+    expect(isProjectData(value)).toBe(true)
+    expect(isProjectData({ ...value, subtitles: [a, b] })).toBe(true)
+    for (const subtitles of [
+      null, {}, [null], [a, a], [b, a], [a, { ...b, startTime: 0.99 }],
+      [{ ...b, endTime: 1 }], [{ ...b, startTime: -1 }], [{ ...b, endTime: Infinity }],
+      [{ ...a, text: ' ' }], [{ ...a, text: 'x\0y' }], [{ ...a, text: 'a'.repeat(501) }],
+      Array(2001).fill(a)
+    ]) expect(isProjectData({ ...value, subtitles })).toBe(false)
+  })
+
   it('rejects invalid operation parameters and dangling references', () => {
     const value = project()
     value.operationsByClip.clip[1].params = { rate: 0 }
@@ -100,6 +114,13 @@ describe('project validation', () => {
     expect(isProjectData(wrongStream)).toBe(false)
   })
 
+  it('validates the type of enum fields without coercing JSON arrays to strings', () => {
+    const value = project()
+    expect(isProjectData({ ...value, clips: [{ ...value.clips[0], track: ['video'] }] })).toBe(false)
+    const canvas = { ...value.projectSettings.canvas, preset: ['source'] }
+    expect(isProjectData({ ...value, projectSettings: { canvas } })).toBe(false)
+  })
+
   it('rejects duplicate operations and effects outside their clip bounds', () => {
     const duplicateOperation = project()
     duplicateOperation.operationsByClip.clip.push({
@@ -119,6 +140,29 @@ describe('project validation', () => {
     const value = project()
     value.currentTime = 6
     expect(isProjectData(value)).toBe(false)
+  })
+
+  it('accepts a late fade on a two-hour clip and enforces its actual end', () => {
+    const value = project()
+    value.clips[0].duration = value.clips[0].mediaInfo.duration = 7200
+    value.operationsByClip.clip = createDefaultOperations(7200)
+    value.audioFades = [{ id: 'fade', clipId: 'clip', kind: 'out', startOffset: 7199, endOffset: 7200 }]
+    expect(isProjectData(value)).toBe(true)
+    value.audioFades[0].endOffset++
+    expect(isProjectData(value)).toBe(false)
+  })
+
+  it('requires numeric quarter-turns in media metadata and transforms', () => {
+    const value = project()
+    const transform = { id: 'position', type: 'transform', enabled: true,
+      params: { fit: 'contain', scale: 1, x: 0, y: 0, rotation: 90, opacity: 100, flipX: false, flipY: false } } as const
+    value.operationsByClip.clip.push(transform)
+    value.clips[0].mediaInfo.rotation = 90
+    expect(isProjectData(value)).toBe(true)
+    for (const rotation of [null, '90']) {
+      expect(isProjectData({ ...value, clips: [{ ...value.clips[0], mediaInfo: { ...value.clips[0].mediaInfo, rotation } }] })).toBe(false)
+      expect(isProjectData({ ...value, operationsByClip: { clip: [{ ...transform, params: { ...transform.params, rotation } }] } })).toBe(false)
+    }
   })
 
   it('bounds and validates linked-group metadata', () => {

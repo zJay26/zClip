@@ -112,11 +112,25 @@ export function mergedCaptionSources(
   return retained
 }
 
+/** Map timeline-only captions once. Bound captions are projected separately from source time. */
+export function remapUnboundCaptions(cues: SubtitleCue[], map: (time: number) => number) {
+  return cues.flatMap(cue => {
+    if (cue.clipId) return [cue]
+    const startTime = map(cue.startTime)
+    const endTime = map(cue.endTime)
+    if (endTime <= startTime) return []
+    const words = cue.words?.map(w => ({ ...w, startTime: map(w.startTime), endTime: map(w.endTime) }))
+      .filter(w => w.endTime > w.startTime)
+    return [{ ...cue, startTime, endTime, ...(words && { words }) }]
+  })
+}
+
 /** Called once per document patch. Snapshot restores already carry both views. */
 export function withCaptionChanges(state: ProjectStore, patch: Partial<ProjectStore>): Partial<ProjectStore> {
   const clips = patch.clips ?? state.clips
   const operationsByClip = patch.operationsByClip ?? state.operationsByClip
-  if (patch.subtitles !== undefined) {
+  const ripple = patch.subtitles !== undefined && patch.clips !== undefined && !patch.boundSubtitleSources
+  if (patch.subtitles !== undefined && !ripple) {
     if (patch.boundSubtitleSources !== undefined || patch.subtitles === state.subtitles) return patch
     return { ...patch, boundSubtitleSources: sourcesForEdits(state, patch.subtitles, { clips, operationsByClip }) }
   }
@@ -129,8 +143,8 @@ export function withCaptionChanges(state: ProjectStore, patch: Partial<ProjectSt
   const before = ranges(state)
   const oldSources = new Map(state.boundSubtitleSources.map(c => [c.id, c]))
   const current = new Map(state.subtitles.map(c => [c.id, c]))
-  const cues = state.subtitles.filter(c => !c.clipId)
-  let changed = sources.length !== state.boundSubtitleSources.length
+  const cues = (patch.subtitles ?? state.subtitles).filter(c => !c.clipId)
+  let changed = ripple || sources.length !== state.boundSubtitleSources.length
   for (const source of sources) {
     const span = timing.get(source.clipId!)!
     const old = before.get(source.clipId!)

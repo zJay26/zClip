@@ -45,6 +45,7 @@ export function terminateProcess(proc: ChildProcess): void {
     if (proc.exitCode !== null || proc.signalCode !== null) return
     if (process.platform === 'win32' && proc.pid) {
       const killer = spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], { windowsHide: true })
+      killer.once('error', () => proc.kill('SIGKILL'))
       killer.unref()
     } else {
       proc.kill('SIGKILL')
@@ -59,6 +60,10 @@ export function probe(
   options: { timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      reject(new Error('媒体探测已取消'))
+      return
+    }
     const args = [
       '-v', 'error',
       '-print_format', 'json',
@@ -89,20 +94,17 @@ export function probe(
       finish(() => reject(new Error('媒体探测超时，请检查素材是否损坏')))
     }, options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS)
     timeout.unref()
-    if (options.signal?.aborted) {
-      onAbort()
-      return
-    }
     options.signal?.addEventListener('abort', onAbort, { once: true })
 
-    proc.stdout.on('data', (data) => {
-      stdoutBytes += data.length
+    proc.stdout.setEncoding('utf8')
+    proc.stdout.on('data', (data: string) => {
+      stdoutBytes += Buffer.byteLength(data)
       if (stdoutBytes > MAX_PROBE_OUTPUT_BYTES) {
         terminateProcess(proc)
         finish(() => reject(new Error('媒体元数据超过安全上限')))
         return
       }
-      stdout += data.toString()
+      stdout += data
     })
     proc.stderr.on('data', (data) => {
       stderr = `${stderr}${data.toString()}`.slice(-16_384)
@@ -133,13 +135,14 @@ export function probe(
 export function runFFmpeg(
   args: string[],
   durationSeconds: number,
-  onProgress?: ProgressCallback
+  onProgress?: ProgressCallback,
+  cwd?: string
 ): { process: ChildProcess; promise: Promise<void> } {
   const outputArg = args[args.length - 1]
   const progressArgs = outputArg
     ? [...args.slice(0, -1), '-progress', 'pipe:1', '-nostats', outputArg]
     : args
-  const proc = spawn(ffmpegPath, progressArgs, { windowsHide: true })
+  const proc = spawn(ffmpegPath, progressArgs, { windowsHide: true, cwd })
 
   const promise = new Promise<void>((resolve, reject) => {
     let stderr = ''

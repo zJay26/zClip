@@ -68,12 +68,14 @@ export function createProjectLoader(get: () => ProjectStore, set: SetPatch) {
       }
       if (!data) return false
       const paths = [...new Set(data.clips.map(c => c.filePath))]
+      const required = new Map<string, number>()
+      for (const c of data.clips) required.set(c.filePath, Math.max(required.get(c.filePath) ?? 0, c.trimBoundEnd ?? c.duration))
       const refreshed = new Map<string, MediaInfo>()
       const missing: string[] = []
       await mapWithConcurrency(paths, 3, async file => {
         if (!current()) return
         const result = await window.api.getMediaInfo(file)
-        if (result.success && result.data) refreshed.set(file, result.data)
+        if (result.success && result.data && result.data.duration + 0.001 >= required.get(file)!) refreshed.set(file, result.data)
         else missing.push(file)
       })
       if (!current() || !commitProjectDrafts()) return false

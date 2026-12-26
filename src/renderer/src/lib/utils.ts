@@ -3,8 +3,9 @@
  */
 export function formatTime(seconds: number): string {
   if (!isFinite(seconds) || seconds < 0) return '00:00.00'
-  const mins = Math.floor(seconds / 60)
-  const secs = seconds % 60
+  const ticks = Math.round(seconds * 100)
+  const mins = Math.floor(ticks / 6000)
+  const secs = (ticks % 6000) / 100
   const mm = String(mins).padStart(2, '0')
   const ss = secs.toFixed(2).padStart(5, '0')
   return `${mm}:${ss}`
@@ -15,12 +16,16 @@ export function formatTime(seconds: number): string {
  */
 export function parseTime(timeStr: string): number | null {
   // Accept mm:ss.ms or just a raw number
-  const colonMatch = timeStr.match(/^(\d+):(\d+(?:\.\d+)?)$/)
+  const input = timeStr.trim()
+  const colonMatch = input.match(/^(\d+):(\d{1,2}(?:\.\d+)?)$/)
   if (colonMatch) {
-    return parseInt(colonMatch[1]) * 60 + parseFloat(colonMatch[2])
+    const seconds = Number(colonMatch[2])
+    const total = Number(colonMatch[1]) * 60 + seconds
+    return Number.isFinite(total) && seconds < 60 ? total : null
   }
-  const num = parseFloat(timeStr)
-  return isNaN(num) ? null : num
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(input)) return null
+  const seconds = Number(input)
+  return Number.isFinite(seconds) ? seconds : null
 }
 
 /**

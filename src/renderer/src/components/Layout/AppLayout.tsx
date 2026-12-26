@@ -5,7 +5,6 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react'
 import { useProjectStore } from '../../stores/project-store'
 import { commitProjectDrafts } from '../../stores/project-drafts'
-import { refreshPlaybackProxies } from '../../lib/playback-proxy'
 import { useShallow } from 'zustand/react/shallow'
 import VideoPreview from '../Preview/VideoPreview'
 import Timeline from '../Timeline/Timeline'
@@ -735,16 +734,7 @@ const AppLayout: React.FC = () => {
   const clearCachesNow = useCallback(async () => {
     try {
       setCacheStats(await window.api.clearMediaCaches())
-      useProjectStore.setState((state) => ({
-        clips: state.clips.map((clip) => ({
-          ...clip,
-          mediaInfo: { ...clip.mediaInfo, playbackPath: clip.filePath, playbackIsProxy: false }
-        })),
-        mediaInfo: state.mediaInfo
-          ? { ...state.mediaInfo, playbackPath: state.mediaInfo.filePath, playbackIsProxy: false }
-          : null
-      }))
-      void refreshPlaybackProxies()
+      useProjectStore.getState().refreshMediaAfterCacheClear()
       showToast(translate('媒体缓存已清理', 'Media cache cleared'), 'success')
     } catch {
       showToast(translate('缓存清理失败，请稍后重试', 'Could not clear the cache. Try again later.'), 'error')
@@ -887,7 +877,7 @@ const AppLayout: React.FC = () => {
               <div className="absolute left-1/2 top-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-border opacity-0 transition-[opacity,background-color] group-hover:bg-accent group-hover:opacity-100 group-focus-visible:bg-accent group-focus-visible:opacity-100" />
             </div>
             <div className="min-h-0 shrink-0" style={{ width: layoutSizes.inspectorWidth }}>
-              <InspectorPanel seekTo={seekTo} onOpenAiSettings={openAiSettings} />
+              <InspectorPanel seekTo={time => { if (useProjectStore.getState().playing) togglePlay(); seekTo(time) }} onOpenAiSettings={openAiSettings} />
             </div>
           </>
         )}

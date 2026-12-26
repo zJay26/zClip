@@ -13,7 +13,7 @@ import {
   getAudioCodecArgs, getGifPaletteOptions, resolveAnimatedImageFps, type ResolvedExportEncodingOptions
 } from './export-quality'
 import { buildAudioAdjustmentFilters } from './audio-filters'
-import { getH264EncoderArgs, getVp9ParallelArgs, type H264EncoderKind } from './hardware-encoder'
+import { H264_FRAME_FORMAT, getHardwareDecodeInputArgs, canDecodeH264Frames, getH264EncoderArgs, getVp9ParallelArgs, type H264EncoderKind } from './hardware-encoder'
 import { privacyFilter } from './privacy-filter'
 
 const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
@@ -374,7 +374,8 @@ export function buildTimelineFFmpegArgs(
   gifPalettePass?: { mode: 'generate' | 'use'; palettePath: string },
   h264Encoder: H264EncoderKind = 'software',
   subtitleFile?: SubtitleExportFile,
-  plan?: TimelineRenderPlan
+  plan?: TimelineRenderPlan,
+  decodePolicy: ExportOptions['acceleration'] = 'auto'
 ): string[] {
   const args: string[] = ['-y']
   const audioOnlyFormat = isAudioFormat(format)
@@ -417,6 +418,21 @@ export function buildTimelineFFmpegArgs(
     audioOnlyFormat,
     projectSettings
   )
+  const videoInputs = inputs.filter(c => c.track === 'video' && c.mediaInfo.hasVideo)
+  const burnSubtitles = subtitleFile?.mode === 'burn_in' || subtitleFile?.titleFilePath
+  const decodeArgs = getHardwareDecodeInputArgs(h264Encoder)
+  const canDecode = decodeArgs.length > 0 && decodePolicy !== 'software' && ['mp4', 'mkv', 'mov'].includes(format) &&
+    videoInputs.length > 0 && videoInputs.every((clip) => canDecodeH264Frames(clip.mediaInfo))
+  const singleVideo = videoInputs.length === 1 ? videoInputs[0] : undefined
+  // Keep trim, PTS, FPS and all sound processing. Only bypass pixel operations
+  // that are identities for this particular source, canvas and timeline.
+  const directFrames = Boolean(canDecode && sequentialVideoFastPath && !burnSubtitles && singleVideo &&
+    !operationsByClip[singleVideo.id]?.some(o => o.enabled && (o.type === 'privacy' || o.type === 'fade')) &&
+    singleVideo.mediaInfo.sampleAspectRatio === '1:1' && singleVideo.mediaInfo.isVariableFrameRate === false &&
+    singleVideo.mediaInfo.width === outputSize?.w && singleVideo.mediaInfo.height === outputSize?.h &&
+    singleVideo.mediaInfo.width % 2 === 0 && singleVideo.mediaInfo.height % 2 === 0 &&
+    getClipTimelineRange(singleVideo, operationsByClip).speedRate === 1)
+  const downloadFrames = canDecode && !directFrames && decodePolicy === 'prefer-hardware-decode'
   const filterParts: string[] = []
   const videoSourceByClip = new Map<string, string>()
   const audioSourceByClip = new Map<string, string>()
@@ -459,18 +475,24 @@ export function buildTimelineFFmpegArgs(
     inputWindows.forEach((window) => {
       const inputIndex = inputCount
       inputCount += 1
-      addInput(window.filePath, window.seekStart, window.seekEnd)
       window.clips.forEach((clip) => inputSeekStartByClip.set(clip.id, window.seekStart))
       const videoConsumers = window.clips.filter((clip) =>
         clip.track === 'video' && clip.mediaInfo.hasVideo && !audioOnlyFormat
       )
       const audioConsumers = window.clips.filter((clip) => effectiveAudioIds.has(clip.id))
+      if (videoConsumers.length && (directFrames || downloadFrames)) args.push(...decodeArgs)
+      addInput(window.filePath, window.seekStart, window.seekEnd)
+      let videoSource = String(inputIndex) + ':v'
+      if (videoConsumers.length && downloadFrames) {
+        videoSource = 'decoded' + inputIndex
+        filterParts.push('[' + inputIndex + ':v]hwdownload,format=nv12[' + videoSource + ']')
+      }
       if (videoConsumers.length > 1) {
         const labels = videoConsumers.map((_, index) => `srcv${inputIndex}_${index}`)
-        filterParts.push(`[${inputIndex}:v]split=${labels.length}${labels.map((label) => `[${label}]`).join('')}`)
+        filterParts.push(`[${videoSource}]split=${labels.length}${labels.map((label) => `[${label}]`).join('')}`)
         videoConsumers.forEach((clip, index) => videoSourceByClip.set(clip.id, labels[index]))
       } else if (videoConsumers.length === 1) {
-        videoSourceByClip.set(videoConsumers[0].id, `${inputIndex}:v`)
+        videoSourceByClip.set(videoConsumers[0].id, videoSource)
       }
       if (audioConsumers.length > 1) {
         const labels = audioConsumers.map((_, index) => `srca${inputIndex}_${index}`)
@@ -533,7 +555,9 @@ export function buildTimelineFFmpegArgs(
       }
       const redaction = privacyFilter(ops, index)
       if (redaction) vFilters.push(redaction)
-      if (outputSize) {
+      if (directFrames) {
+        vFilters.push('setsar=1', 'format=' + H264_FRAME_FORMAT[h264Encoder])
+      } else if (outputSize) {
         vFilters.push(...(
           sequentialVideoFastPath
             ? buildSequenceScaleFilters(
@@ -697,7 +721,7 @@ export function buildTimelineFFmpegArgs(
   } else if (webpFormat && videoOutLabel) {
     filterParts.push(`[${videoOutLabel}]fps=${animatedFps}[webpout]`)
     videoOutLabel = 'webpout'
-  } else if (videoOutLabel) {
+  } else if (videoOutLabel && !directFrames) {
     filterParts.push(`[${videoOutLabel}]fps=${frameRate},format=yuv420p[vfinal]`)
     videoOutLabel = 'vfinal'
   }
@@ -722,7 +746,7 @@ export function buildTimelineFFmpegArgs(
     if (gifFormat && gifPalettePass?.mode === 'generate') {
       args.push('-frames:v', '1', '-c:v', 'png', '-threads', '1', '-update', '1')
     } else if (animatedImageFormat) {
-      args.push('-loop', gifLoop === 'once' ? '1' : '0')
+      args.push('-loop', gifLoop === 'once' ? (gifFormat ? '-1' : '1') : '0')
       if (webpFormat) {
         // Use libwebp for broader FFmpeg compatibility across bundled builds.
         args.push(
@@ -742,7 +766,7 @@ export function buildTimelineFFmpegArgs(
         args.push('-b:v', '0', '-crf', String(encoding.vp9Crf))
       }
     } else {
-      args.push(...getH264EncoderArgs(h264Encoder, encoding))
+      args.push(...getH264EncoderArgs(h264Encoder, encoding, directFrames))
     }
   } else {
     args.push('-vn')

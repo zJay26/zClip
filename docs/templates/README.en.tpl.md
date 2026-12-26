@@ -68,7 +68,7 @@ Current version: `{{VERSION}}`. Supported platform: Windows 10/11 x64.
 
 ## Start editing in three steps
 
-1. Open zClip and drag video or audio into the window, or choose **Open files**.
+1. Open zClip and drag video or audio into the window, or choose **Import media**.
 2. Split, move, and trim clips on the timeline; adjust visuals, speed, volume, pitch, fades, or transitions as needed.
 3. Choose **Export**, select a format and quality, and let your computer process the result.
 
@@ -85,20 +85,20 @@ Projects can be saved as `.zclip` files and reopened by double-clicking. Autosav
 
 ### What is new in {{TAG}}
 
-- Add Software updates in the toolbar, with optional six-hour checks for stable releases and manual checking
-- Let users choose whether to download and when to quit and install; updates are never forced
-- Remember the download directory, show release notes and progress, and support cancellation and retry
-- Verify SHA-256 after download and again before installation, with the existing unsaved-project confirmation
+- Add stills, independent titles, fixed masks, size-limited batch exports and preview proxies. External MCP clients can simulate edits and inspect composited frames.
+- Existing v1 projects open in 3.0. New saves use v2. Use Save As to retain a copy for older versions.
+- Native menus, file pickers and export presets follow the interface language.
+- H.264 exports show the active encoder and fallback status. Eligible single clips can use hardware decoding and encoding. Filtered timelines can opt into hardware decoding while keeping CPU compositing.
 
 ### Updating zClip
 
-Open **Software updates** using the up-arrow icon in the toolbar. On first launch, or when a check is overdue, zClip checks after about 10 seconds; subsequent checks run every six hours while the app is open. It does not wake or connect when closed. Uncheck **Automatically check every 6 hours** to disable scheduled checks; manual checks remain available.
+Open **Software updates** in Settings. On first launch, or when a check is overdue, zClip checks after about 10 seconds; subsequent checks run every six hours while the app is open. It does not wake or connect when closed. Uncheck **Automatically check every 6 hours** to disable scheduled checks; manual checks remain available.
 
 Use **Choose…** to select the download directory, then **Download update**. Each installer is saved in its own subfolder. Closing the panel allows downloading to continue; use **Cancel download** to stop. Only **Quit and install** starts the normal Windows installer, after confirming any unsaved project. You can keep editing and update later. Downloaded installers remain on disk and can also be opened manually after restarting the app.
 
 Update checks only contact this repository's GitHub Releases and installer assets. No media or projects are uploaded, and editing and exporting remain available offline. Versions 2.7.0 and earlier need one manual installation from Releases before this feature becomes available.
 
-## Editing in the development build
+## Editing and batch export
 
 - Imports append to the same track by default. Add PNG, JPEG, BMP or WebP stills (5 seconds by default), position independent titles, and apply a fixed mosaic or blur rectangle per clip. Split a clip to limit a mask to part of the shot.
 - Choose auto, 540p, 720p or compatibility-only preview proxies in Settings. Exports always use original media.
@@ -154,7 +154,7 @@ The installer does not yet use a paid commercial code-signing certificate. Downl
 <details>
 <summary>Can I open older .zclip projects?</summary>
 
-The development build reads v1 projects and defaults missing frame rates to 30 FPS. New saves use schema v2. Use Save As to keep a copy for older readers.
+zClip 3.0 reads v1 projects and defaults missing frame rates to 30 FPS. New saves use schema v2. Use Save As to keep a copy for older readers.
 
 </details>
 
@@ -197,7 +197,7 @@ The currently supported release target is Windows 10/11 x64. Other platforms do 
 
 ### Requirements
 
-- Node.js 22.12+
+- Node.js 22.13+ (22.x) or 24+
 - npm 10+
 - Windows 10/11 x64
 

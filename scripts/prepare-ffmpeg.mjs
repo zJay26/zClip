@@ -8,7 +8,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const FFMPEG_VERSION = '8.1.2'
-const ARCHIVE_URL = `https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-${FFMPEG_VERSION}-essentials_build.7z`
+const ARCHIVE_URL = `https://github.com/GyanD/codexffmpeg/releases/download/${FFMPEG_VERSION}/ffmpeg-${FFMPEG_VERSION}-essentials_build.7z`
 const ARCHIVE_SHA256 = 'e25b682664025d49034c981afb4bae36238a40f29a3cc1c713ad9a8b5b3528f6'
 const FFMPEG_SHA256 = '1326dde4c84ff1f96fe6b8916c5bed29e163e9b5dccf995f6f3db069d143ec5e'
 const FFPROBE_SHA256 = 'b49ccc7c6547b141ad5a2f6ec69cc04323d7133d7704d70b331b904c63eecb07'
@@ -153,6 +153,11 @@ function reportsExpectedVersion(binaryPath, tool) {
   return result.status === 0 && new RegExp(`^${tool} version ${FFMPEG_VERSION}\\b`, 'm').test(result.stdout)
 }
 
+async function hasRedistributionFile(name) {
+  const document = await fs.stat(path.join(outputDirectory, name)).catch(() => null)
+  return document?.isFile() && document.size > 0
+}
+
 if (process.platform !== 'win32' || process.arch !== 'x64') {
   throw new Error('zClip currently packages FFmpeg only for Windows x64')
 }
@@ -160,10 +165,11 @@ if (process.platform !== 'win32' || process.arch !== 'x64') {
 const cachedFfmpeg = path.join(outputDirectory, 'ffmpeg.exe')
 const cachedFfprobe = path.join(outputDirectory, 'ffprobe.exe')
 if (
-  reportsExpectedVersion(cachedFfmpeg, 'ffmpeg') &&
-  reportsExpectedVersion(cachedFfprobe, 'ffprobe') &&
   await fileSha256(cachedFfmpeg).catch(() => '') === FFMPEG_SHA256 &&
-  await fileSha256(cachedFfprobe).catch(() => '') === FFPROBE_SHA256
+  await fileSha256(cachedFfprobe).catch(() => '') === FFPROBE_SHA256 &&
+  await hasRedistributionFile('LICENSE') && await hasRedistributionFile('README.txt') &&
+  reportsExpectedVersion(cachedFfmpeg, 'ffmpeg') &&
+  reportsExpectedVersion(cachedFfprobe, 'ffprobe')
 ) {
   await writeSourceMetadata()
   console.log(`FFmpeg/FFprobe ${FFMPEG_VERSION} already prepared.`)
@@ -203,11 +209,11 @@ try {
     fs.copyFile(sourceLicense, path.join(outputDirectory, 'LICENSE')),
     fs.copyFile(sourceReadme, path.join(outputDirectory, 'README.txt'))
   ])
-  if (!reportsExpectedVersion(cachedFfmpeg, 'ffmpeg') || !reportsExpectedVersion(cachedFfprobe, 'ffprobe')) {
-    throw new Error('Extracted FFmpeg binaries do not report the pinned version')
-  }
   if (await fileSha256(cachedFfmpeg) !== FFMPEG_SHA256 || await fileSha256(cachedFfprobe) !== FFPROBE_SHA256) {
     throw new Error('Extracted FFmpeg binary hash does not match the pinned archive contents')
+  }
+  if (!reportsExpectedVersion(cachedFfmpeg, 'ffmpeg') || !reportsExpectedVersion(cachedFfprobe, 'ffprobe')) {
+    throw new Error('Extracted FFmpeg binaries do not report the pinned version')
   }
   await writeSourceMetadata()
   console.log(`Prepared FFmpeg/FFprobe ${FFMPEG_VERSION} in ${outputDirectory}`)

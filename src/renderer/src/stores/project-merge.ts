@@ -29,11 +29,12 @@ export function disableEmbeddedAudioForRemovedAudioClips(
 }
 
 export function createProjectMerger(get: () => ProjectStore, set: (patch: Partial<ProjectStore>) => void) {
+  let picking = false
   let mergeOutputSequence = 1
   return async () => {
     if (!commitProjectDrafts()) return
     const state = get()
-    if (state.merging || state.exporting || state.loading) return
+    if (picking || state.merging || state.exporting || state.loading) return
     const mergeSelection = getMergeSelectionMeta(state.clips, state.selectedClipIds)
     if (!mergeSelection.canMerge) {
       get().showToast(mergeSelection.disabledReason || translate('当前选区不可合并', 'The current selection cannot be merged'), 'info')
@@ -69,7 +70,11 @@ export function createProjectMerger(get: () => ProjectStore, set: (patch: Partia
     const outputFormat = hasVideoSelection ? 'mp4' : 'wav'
     const outputName = `zclip_merge_${mergeOutputSequence}`
     const suggestedPath = `${baseDir}${sep}${outputName}.${outputFormat}`
-    const outputPath = await window.api.showSaveDialog(suggestedPath)
+    picking = true
+    let outputPath: string | null
+    try { outputPath = await window.api.showSaveDialog(suggestedPath) }
+    catch (error) { get().showToast(String(error), 'error'); return }
+    finally { picking = false }
     if (!outputPath || get().documentId !== state.documentId ||
         state.documentRevision !== get().documentRevision || get().exporting || get().merging) return
     mergeOutputSequence += 1
@@ -79,12 +84,13 @@ export function createProjectMerger(get: () => ProjectStore, set: (patch: Partia
       const settings = state.projectSettings
       const firstVideoInProject = state.clips.filter(c => c.track === 'video' && c.mediaInfo.hasVideo)
         .sort((a, b) => a.startTime - b.startTime)[0]
-      const projectSettings = settings.canvas.preset === 'source' && firstVideoInProject
+      const projectSettings = settings.canvas.preset === 'source' && firstVideoInProject && !selectedIdSet.has(firstVideoInProject.id)
         ? { ...settings, canvas: { ...settings.canvas, preset: 'custom' as const,
           width: firstVideoInProject.mediaInfo.width, height: firstVideoInProject.mediaInfo.height } }
         : settings
       const exportResult = await window.api.startExport({
         clips: normalizedClips,
+        otherSourcePaths: [...new Set(state.clips.filter(c => !selectedIdSet.has(c.id)).map(c => c.filePath))],
         transitions: state.transitions.filter(t => selectedIdSet.has(t.leftClipId) && selectedIdSet.has(t.rightClipId)),
         audioFades: state.audioFades.filter(fade => selectedIdSet.has(fade.clipId)),
         operationsByClip: normalizedOpsByClip,

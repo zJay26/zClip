@@ -1,3 +1,5 @@
+import { nativeText } from '../application-menu'
+export { authorizeExportSources } from '../services/export-validation'
 // ============================================================
 // IPC Handlers — 导出相关
 // ============================================================
@@ -58,7 +60,7 @@ export function registerExportHandlers(): void {
     const abort = () => task.abort()
     win.once('closed', abort)
     try {
-      const dest = await dialog.showOpenDialog(win, { title: '选择批量导出目录', properties: ['openDirectory', 'createDirectory'] })
+      const dest = await dialog.showOpenDialog(win, { title: nativeText('选择批量导出目录', 'Select batch output folder'), properties: ['openDirectory', 'createDirectory'] })
       if (dest.canceled || !dest.filePaths[0] || task.signal.aborted) return { canceled: true, files: [] }
       const directory = await fs.mkdtemp(path.join(dest.filePaths[0], 'zClip-'))
       const jobs = ranges.map((range, i) => ({ ...settings, range, projectSettings: project.projectSettings,
@@ -84,9 +86,9 @@ export function registerExportHandlers(): void {
     const result = await dialog.showSaveDialog(win, {
       defaultPath: defaultName,
       filters: [
-        { name: '视频文件', extensions: ['mp4', 'mov', 'mkv', 'webm', 'gif', 'webp'] },
-        { name: '音频文件', extensions: ['mp3', 'wav', 'flac', 'aac', 'opus'] },
-        { name: '所有文件', extensions: ['*'] }
+        { name: nativeText('视频文件', 'Video files'), extensions: ['mp4', 'mov', 'mkv', 'webm', 'gif', 'webp'] },
+        { name: nativeText('音频文件', 'Audio files'), extensions: ['mp3', 'wav', 'flac', 'aac', 'opus'] },
+        { name: nativeText('所有文件', 'All files'), extensions: ['*'] }
       ]
     })
 
@@ -103,6 +105,7 @@ export function registerExportHandlers(): void {
       payload: {
         mediaInfo?: MediaInfo
         operations?: MediaOperation[]
+        otherSourcePaths?: string[]
         clips?: TimelineClip[]
         operationsByClip?: Record<string, MediaOperation[]>
         transitions?: TimelineTransition[]
@@ -157,7 +160,7 @@ export function registerExportHandlers(): void {
             payload.clips,
             payload.operationsByClip
           )
-          await authorizeExportSources(payload.clips.map((clip) => clip.filePath), payload.exportOptions.outputPath)
+          await authorizeExportSources(payload.clips.map((clip) => clip.filePath), payload.exportOptions.outputPath, payload.otherSourcePaths)
           if (!consumeFileCapability('export-write', payload.exportOptions.outputPath)) {
             throw new Error('导出路径授权已使用，请重新选择保存位置')
           }
@@ -173,7 +176,7 @@ export function registerExportHandlers(): void {
             task.signal
           )
         } else if (payload.mediaInfo && isMediaInfo(payload.mediaInfo) && payload.operations) {
-          await authorizeExportSources([payload.mediaInfo.filePath], payload.exportOptions.outputPath)
+          await authorizeExportSources([payload.mediaInfo.filePath], payload.exportOptions.outputPath, payload.otherSourcePaths)
           if (!consumeFileCapability('export-write', payload.exportOptions.outputPath)) {
             throw new Error('导出路径授权已使用，请重新选择保存位置')
           }

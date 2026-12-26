@@ -90,6 +90,18 @@ describe('project file operation ordering', () => {
     expect(JSON.parse(await fs.readFile(`${target}.bak`, 'utf8')).projectSettings.frameRate).toBe(30)
   })
 
+  test('opens a legacy project and round-trips plain-text subtitles through disk and recovery', async () => {
+    const target = path.join(electronState.userData, 'captions.zclip')
+    await fs.writeFile(target, JSON.stringify(emptyProject))
+    const legacy = await readProjectFile(target)
+    expect(legacy).toMatchObject({schemaVersion:2, subtitles:[]})
+    const subtitles = [{ id: 'one', startTime: 0.75, endTime: 2, text: '你好\n100% {literal}' }]
+    await writeProjectFile(target, { ...legacy, subtitles })
+    await writeAutosave({ ...legacy, subtitles })
+    expect((await readProjectFile(target)).subtitles).toEqual(subtitles)
+    expect((await readAutosave())?.subtitles).toEqual(subtitles)
+  })
+
   test('oversized saves leave both the project and its prior recovery file intact', async () => {
     const target = path.join(electronState.userData, 'protected.zclip')
     await writeProjectFile(target, emptyProject)

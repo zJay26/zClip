@@ -10,7 +10,6 @@ import type { MediaInfo } from '../../shared/types'
 
 let root: string
 vi.mock('electron', () => ({ app: { getPath: () => root } }))
-vi.mock('./cache-manager', () => ({ touchCacheFile:vi.fn(),scheduleCacheEnforcement:vi.fn() }))
 describe('playback proxies', () => {
   const info = {hasVideo:true,hasAudio:true,width:1920,height:1080,videoCodec:'h264',audioCodec:'aac',
     containerFormat:'mp4',pixelFormat:'yuv420p',fps:30} as MediaInfo

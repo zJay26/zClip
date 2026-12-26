@@ -1,4 +1,4 @@
-import type { MediaOperation, TimelineClip } from '../../../shared/types'
+import type { MediaOperation, SubtitleCue, TimelineClip } from '../../../shared/types'
 import { getClipTimelineRange } from '../../../shared/timeline-utils'
 
 export interface TimeInterval { start: number; end: number }
@@ -47,18 +47,26 @@ export function findEmptyIntervals(
 
 export function createGapTimeMapper(intervals: TimeInterval[]): (time: number) => number {
   const prefix = [0]
-  intervals.forEach((interval, index) => prefix.push(prefix[index] + interval.end - interval.start))
+  intervals.forEach((interval, index) => prefix.push(prefix[index] + (interval.end - interval.start)))
   return (time) => {
     let low = 0
     let high = intervals.length
     while (low < high) {
       const mid = (low + high) >>> 1
-      if (intervals[mid].end <= time) low = mid + 1
+      if (intervals[mid].end < time) low = mid + 1
       else high = mid
     }
-    const partial = low < intervals.length ? Math.max(0, time - intervals[low].start) : 0
-    return Math.max(0, time - prefix[low] - partial)
+    const survivingTime = low < intervals.length ? Math.min(time, intervals[low].start) : time
+    return Math.max(0, survivingTime - prefix[low])
   }
+}
+
+export function closeSubtitleGaps(cues: SubtitleCue[], remapTime: (time: number) => number): SubtitleCue[] {
+  return cues.flatMap((cue) => {
+    const startTime = remapTime(cue.startTime)
+    const endTime = remapTime(cue.endTime)
+    return endTime > startTime ? [{ ...cue, startTime, endTime }] : []
+  })
 }
 
 export function getAdjacentClipBoundary(

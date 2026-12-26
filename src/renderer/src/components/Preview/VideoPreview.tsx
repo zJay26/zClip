@@ -10,7 +10,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { clamp, formatTime, mediaUrlToPath, parseTime, toMediaUrl } from '../../lib/utils'
 import { useUiStore } from '../../stores/ui-store'
 import { togglePreviewFullscreen } from '../../lib/preview-fullscreen'
-import { findActiveSubtitles } from '@shared/subtitle-utils'
+import { findActiveSubtitles, fitDefaultCaption } from '@shared/subtitle-utils'
 import { activePrivacy } from '@shared/privacy'
 import { getTimelineIndex } from '@shared/timeline-index'
 import SourceSurface from './SourceSurface'
@@ -362,7 +362,7 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
     operationsByClip,
     transitions,
     projectSettings,
-    subtitles, subtitleStyle,
+    subtitles, subtitleStyle: captionStyle,
     selectedClipId,
     showToast,
     activateClip,
@@ -661,6 +661,7 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
   const activeCues = visibleText.filter(cue => !cue.title)
   const activeTitles = visibleText.filter(cue => cue.title)
   // Container-height units scale against the displayed canvas, including fullscreen and panel resize.
+  const subtitleStyle = fitDefaultCaption(captionStyle, canvasHeight)
   const scaled = (pixels: number) => (100 * pixels / canvasHeight) + 'cqh'
   const outline = subtitleStyle.outlineWidth
   const shadow = outline ? [[-1,0],[1,0],[0,-1],[0,1],[-0.7,-0.7],[0.7,-0.7],[-0.7,0.7],[0.7,0.7]]

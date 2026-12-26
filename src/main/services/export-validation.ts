@@ -1,3 +1,5 @@
+import { isMediaPathAuthorized } from '../security/media-access'
+import { assertNonEmptyString } from '../security/ipc-security'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { ExportOptions } from '../../shared/types'
@@ -20,6 +22,7 @@ function finite(value: unknown, min: number, max: number): value is number {
 }
 
 export function validateExportOptions(options: ExportOptions): void {
+  if (options.acceleration !== undefined && !['auto','prefer-hardware-decode','software'].includes(options.acceleration)) throw new Error('Invalid acceleration')
   if (options.targetSizeMB !== undefined &&
     (!supportsTargetSize(options.format) || !finite(options.targetSizeMB, 0.1, 100000))) throw new Error('目标大小无效')
   if (!EXPORT_FORMATS.has(options.format) || !RESOLUTIONS.has(options.resolution) || !QUALITIES.has(options.quality)) {
@@ -88,7 +91,7 @@ export function validateExportOptions(options: ExportOptions): void {
   }
 }
 
-export async function authorizeExportSources(paths: string[], outputPath: string): Promise<void> {
+export async function authorizeExportSources(paths: string[], outputPath: string, otherPaths: string[] = []): Promise<void> {
   const normalizeKey = (value: string): string => {
     const resolved = path.resolve(value)
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved
@@ -102,6 +105,16 @@ export async function authorizeExportSources(paths: string[], outputPath: string
     if (error.code !== 'ENOENT') throw error
     return null
   })
+  if (!Array.isArray(otherPaths) || otherPaths.length > 10000) throw new Error('Invalid source paths')
+  for (const filePath of Array.from(new Set(otherPaths))) {
+    assertNonEmptyString(filePath, 'sourcePath')
+    if (!isMediaPathAuthorized(filePath)) throw new Error('项目素材路径未授权')
+    // An offline, unselected source need not be readable to export this selection.
+    const realPath = await fs.realpath(filePath).catch(() => filePath)
+    if (normalizeKey(realPath) === normalizedOutput || normalizeKey(filePath) === normalizeKey(outputPath)) {
+      throw new Error('输出文件不能覆盖项目中的源素材')
+    }
+  }
   for (const filePath of Array.from(new Set(paths))) {
     const authorizedPath = await assertAuthorizedMediaPath(filePath)
     const sourceStat = outputStat && await fs.stat(authorizedPath, { bigint: true })

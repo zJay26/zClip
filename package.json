@@ -1,6 +1,6 @@
 {
   "name": "zClip",
-  "version": "2.8.0",
+  "version": "3.0.0",
   "private": true,
   "description": "本地、离线、无订阅的 Windows 视频剪辑器",
   "author": "zJay26",
@@ -14,7 +14,7 @@
   },
   "homepage": "https://github.com/zJay26/zClip#readme",
   "engines": {
-    "node": ">=22.12.0",
+    "node": "^22.13.0 || >=24.0.0",
     "npm": ">=10"
   },
   "main": "./out/main/index.js",
@@ -29,6 +29,8 @@
     "test": "npm run typecheck && vitest run",
     "prepare:electron": "node ./node_modules/electron/install.js",
     "prepare:ffmpeg": "node ./scripts/prepare-ffmpeg.mjs",
+    "benchmark:export": "node ./scripts/benchmark-export.mjs",
+    "check:native-menu": "electron ./scripts/check-native-menu.cjs",
     "check:native": "node ./scripts/check-native-tools.mjs",
     "check:packaged": "node ./scripts/check-packaged-app.mjs",
     "check:agent": "node ./scripts/check-agent-workflow.mjs",
@@ -45,18 +47,15 @@
     "dist": "electron-builder --publish never",
     "pack:dir": "electron-builder --dir"
   },
-  "dependencies": {},
   "devDependencies": {
-    "7zip-bin": "5.2.0",
     "@axe-core/react": "^4.12.1",
-    "@electron-toolkit/preload": "^3.0.1",
     "@electron-toolkit/utils": "^4.0.0",
-    "@rolldown/binding-win32-x64-msvc": "^1.1.5",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@types/react": "^18.3.31",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^5.2.0",
+    "7zip-bin": "5.2.0",
     "autoprefixer": "^10.5.2",
     "electron": "^43.1.0",
     "electron-builder": "^26.15.3",
@@ -77,18 +76,19 @@
     "@electron/fuses": "2.1.3",
     "@babel/core": "^7.29.7",
     "form-data": "^4.0.6",
-    "js-yaml": "4.3.1",
+    "js-yaml": "4.3.2",
     "nanoid": "3.3.18",
     "picomatch@2.3.1": "2.3.2",
     "tmp": "0.2.7",
-    "undici": "7.29.0",
+    "undici": "7.30.1",
     "node-gyp": {
-      "undici": "6.28.0"
+      "undici": "6.29.1"
     },
     "readdirp": {
       "picomatch": "2.3.2"
     },
-    "rollup": "^4.62.2"
+    "rollup": "^4.62.2",
+    "tar": "8.0.5"
   },
   "build": {
     "appId": "com.zClip",

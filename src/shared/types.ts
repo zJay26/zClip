@@ -1,3 +1,4 @@
+export type AppLanguage = 'zh-CN' | 'en'
 // ============================================================
 // zClip-Opus 共享类型定义
 // 主进程 & 渲染进程共用
@@ -281,7 +282,17 @@ export interface SubtitleStyle {
   marginV: number
 }
 
+export type ExportAcceleration = 'auto' | 'prefer-hardware-decode' | 'software'
+
+export interface ExportPipeline {
+  encoder: string
+  decoder: 'cuda' | 'qsv' | 'd3d11va' | 'software' | 'none'
+  pixelFilters: boolean
+  reason?: 'unavailable' | 'software-requested' | 'decode-retry' | 'encoder-retry'
+}
+
 export interface ExportOptions {
+  acceleration?: ExportAcceleration
   /** Decimal megabytes. Committed files must not exceed this upper bound. */
   targetSizeMB?: number
   subtitleMode?: SubtitleExportMode
@@ -294,6 +305,20 @@ export interface ExportOptions {
   projectSettings?: ProjectSettings
   /** 循环模式：用于 gif/webp 等动图格式 */
   gifLoop?: AnimatedLoopMode
+}
+
+export interface ExportPayload {
+  mediaInfo?: MediaInfo
+  operations?: MediaOperation[]
+  clips?: TimelineClip[]
+  operationsByClip?: Record<string, MediaOperation[]>
+  /** Unselected sources still belong to the project and must not be overwritten. */
+  otherSourcePaths?: string[]
+  transitions?: TimelineTransition[]
+  audioFades?: AudioFadeSegment[]
+  subtitles?: SubtitleCue[]
+  exportOptions: ExportOptions
+  subtitleStyle?: SubtitleStyle
 }
 
 export interface TimelineExportPayload {
@@ -333,6 +358,8 @@ export interface RecentProject {
 }
 
 export interface ExportProgress {
+  pipeline?: ExportPipeline
+  starting?: boolean
   percent: number      // 0–100
   currentTime: number  // seconds processed
   speed: string        // e.g. "1.5x"
@@ -393,6 +420,7 @@ export const IPC_CHANNELS = {
   APP_CLOSE_REQUEST: 'app:close-request',
   APP_CLOSE_RESPONSE: 'app:close-response',
   RENDERER_READY: 'app:renderer-ready',
+  SET_LANGUAGE: 'app:set-language',
   APP_SET_WINDOW_THEME: 'app:set-window-theme',
   UPDATE_GET_STATE: 'update:get-state',
   UPDATE_STATE: 'update:state',

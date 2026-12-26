@@ -10,6 +10,7 @@ import type {
   SpeedParams,
   VolumeParams,
   PitchParams,
+  ExportAcceleration,
   ExportFormat,
   GifLoopMode
 } from '../../shared/types'
@@ -28,6 +29,8 @@ import fs from 'fs/promises'
 import path from 'path'
 import { isMediaInfo } from '../../shared/project-validation'
 import {
+  H264_FRAME_FORMAT,
+  canDecodeH264Frames,
   getHardwareDecodeInputArgs,
   getH264EncoderArgs,
   getVp9ParallelArgs,
@@ -115,6 +118,7 @@ export function buildFFmpegArgs(
     gifLoop?: GifLoopMode
     gifPalettePass?: { mode: 'generate' | 'use'; palettePath: string }
     h264Encoder?: H264EncoderKind
+    decodePolicy?: ExportAcceleration
   }
 ): string[] {
   const enabledOps = operations.filter((op) => op.enabled)
@@ -135,24 +139,20 @@ export function buildFFmpegArgs(
   const args: string[] = ['-y'] // overwrite output
 
   // --- Input with optional seek ---
-  const canUseDirectHardwareFrames =
-    !audioOnlyFormat &&
-    !animatedImageFormat &&
-    ['mp4', 'mov', 'mkv'].includes(options.format) &&
-    mediaInfo.hasVideo &&
-    mediaInfo.videoCodec.toLowerCase() === 'h264' &&
-    !privacy &&
-    !hasSpeedAdjustment &&
-    !options.resolution &&
-    h264Encoder !== 'software'
-  if (canUseDirectHardwareFrames) {
-    args.push(...getHardwareDecodeInputArgs(h264Encoder))
-  }
+  const decodeArgs = getHardwareDecodeInputArgs(h264Encoder)
+  const canDecode = decodeArgs.length > 0 && options.decodePolicy !== 'software' &&
+    ['mp4', 'mov', 'mkv'].includes(options.format) && canDecodeH264Frames(mediaInfo)
+  const padToEven = mediaInfo.hasVideo && !audioOnlyFormat && !animatedImageFormat &&
+    !options.resolution && (mediaInfo.width % 2 !== 0 || mediaInfo.height % 2 !== 0)
+  const canUseDirectHardwareFrames = canDecode && !privacy && !hasSpeedAdjustment && !options.resolution && !padToEven
+  const downloadFrames = canDecode && !canUseDirectHardwareFrames && options.decodePolicy === 'prefer-hardware-decode'
+  if (canUseDirectHardwareFrames || downloadFrames) args.push(...decodeArgs)
   if (mediaInfo.isImage) {
     const p = trim?.params as TrimParams | undefined
     const duration = p ? p.endTime - p.startTime : mediaInfo.duration
     args.push('-f', 'image2', '-pattern_type', 'none', '-loop', '1', '-framerate', '30', '-t', duration.toFixed(6))
   } else if (trim) {
+
     const { startTime, endTime } = trim.params as TrimParams
     const duration = endTime - startTime
     args.push('-ss', startTime.toFixed(3), '-t', duration.toFixed(3))
@@ -163,7 +163,10 @@ export function buildFFmpegArgs(
   }
 
   // --- Build video filter chain ---
-  const vFilters: string[] = privacy ? [privacy] : []
+  const vFilters: string[] = []
+  if (canUseDirectHardwareFrames) vFilters.push(`format=${H264_FRAME_FORMAT[h264Encoder]}`)
+  if (downloadFrames) vFilters.push('hwdownload', 'format=nv12')
+  if (privacy) vFilters.push(privacy)
 
   if (hasSpeedAdjustment) {
     const rate = speedRate
@@ -183,6 +186,8 @@ export function buildFFmpegArgs(
       `pad=${options.resolution.w}:${options.resolution.h}:(ow-iw)/2:(oh-ih)/2`,
       'setsar=1'
     )
+  } else if (padToEven) {
+    vFilters.push('pad=ceil(iw/2)*2:ceil(ih/2)*2')
   }
 
   // --- Build audio filter chain ---
@@ -220,13 +225,13 @@ export function buildFFmpegArgs(
           '-filter_complex',
           `[0:v]${gifFilters.join(',')}[gifvideo];[gifvideo][1:v]paletteuse=${palette.paletteuse}[vout]`
         )
-        args.push('-map', '[vout]', '-loop', options.gifLoop === 'once' ? '1' : '0')
+        args.push('-map', '[vout]', '-loop', options.gifLoop === 'once' ? '-1' : '0')
       } else {
         args.push(
           '-filter_complex',
           `[0:v]${gifFilters.join(',')},split[g0][g1];[g0]palettegen=${palette.palettegen}[pal];[g1][pal]paletteuse=${palette.paletteuse}[vout]`
         )
-        args.push('-map', '[vout]', '-loop', options.gifLoop === 'once' ? '1' : '0')
+        args.push('-map', '[vout]', '-loop', options.gifLoop === 'once' ? '-1' : '0')
       }
     } else if (webpFormat) {
       const webpFps = resolveAnimatedImageFps([mediaInfo.fps], options.animatedFps)

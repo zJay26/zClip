@@ -1,4 +1,14 @@
-import type { TimelineClip } from './types'
+import type { AudioFadeSegment, TimelineClip } from './types'
+
+export function groupAudioFadesByClip(fades: AudioFadeSegment[]): Map<string, AudioFadeSegment[]> {
+  const result = new Map<string, AudioFadeSegment[]>()
+  for (const fade of fades) {
+    const entries = result.get(fade.clipId)
+    if (entries) entries.push(fade)
+    else result.set(fade.clipId, [fade])
+  }
+  return result
+}
 
 /**
  * Audio-track clips are authoritative. A video clip may fall back to its
