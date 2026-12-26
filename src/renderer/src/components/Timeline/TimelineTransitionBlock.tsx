@@ -121,10 +121,10 @@ const TimelineTransitionBlock: React.FC<TimelineTransitionBlockProps> = ({
       aria-label={isSelected
         ? t(`${label}，已选中，按 Delete 删除`, `${label}; selected; press Delete to remove`)
         : t(`${label}，点击选择`, `${label}; click to select`)}
-      className={`group absolute z-30 overflow-hidden rounded-sm text-[10px] text-white outline-none transition-[border-color,background-color,box-shadow,transform] duration-fast focus-visible:ring-2 focus-visible:ring-white ${
+      className={`group absolute z-30 overflow-hidden rounded-[6px] text-[10px] text-white outline-none transition-[border-color,background-color,box-shadow,transform] duration-fast focus-visible:ring-2 focus-visible:ring-white ${
         isSelected
           ? 'border-2 border-white bg-accent/85 shadow-[0_0_0_2px_rgb(var(--accent)/0.5),0_0_18px_rgb(var(--accent)/0.55)]'
-          : 'border border-violet-300/80 bg-violet-500/55 shadow-[0_0_9px_rgba(139,92,246,0.28)] hover:border-white/90 hover:bg-violet-500/70'
+          : 'border border-white/55 bg-accent/60 backdrop-blur-[2px] hover:border-white/90 hover:bg-accent/75'
       }`}
       style={{
         top: trackTopY + verticalInset,

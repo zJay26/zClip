@@ -14,9 +14,11 @@ import {
 import { getEffectiveTimelineAudioClips } from '../../../shared/audio-utils'
 import { toMediaUrl } from '../lib/utils'
 import { translate } from '../contexts/preferences'
+import { getPreviewGain, useUiStore } from '../stores/ui-store'
 
 interface UseAudioPlaybackEngineOptions {
   clips: TimelineClip[]
+  clipsAt: (time: number) => TimelineClip[]
   operationsByClip: Record<string, MediaOperation[]>
   audioFades: AudioFadeSegment[]
   getClipRange: (clip: TimelineClip | null) => ClipTimelineRange | null
@@ -98,6 +100,7 @@ function disposeController(controller: NativeAudioController): void {
 
 export function useAudioPlaybackEngine({
   clips,
+  clipsAt,
   operationsByClip,
   audioFades,
   getClipRange,
@@ -109,6 +112,7 @@ export function useAudioPlaybackEngine({
   stopAllAudio: () => void
 } {
   const audioContextRef = useRef<AudioContext | null>(null)
+  const masterGainRef = useRef<GainNode | null>(null)
   const controllersRef = useRef<Map<string, NativeAudioController>>(new Map())
   const pitchProxyRef = useRef<Map<string, PitchProxyState>>(new Map())
   const pitchLoadingRef = useRef<
@@ -146,6 +150,22 @@ export function useAudioPlaybackEngine({
     }
     return audioContextRef.current
   }, [])
+
+  // Preview-only master volume: every clip gain feeds this node, exports never see it.
+  const getMasterGain = useCallback((): GainNode => {
+    if (!masterGainRef.current) {
+      const context = getAudioContext()
+      const master = context.createGain()
+      master.gain.value = getPreviewGain(useUiStore.getState())
+      master.connect(context.destination)
+      masterGainRef.current = master
+    }
+    return masterGainRef.current
+  }, [getAudioContext])
+
+  useEffect(() => useUiStore.subscribe((state) => {
+    if (masterGainRef.current) masterGainRef.current.gain.value = getPreviewGain(state)
+  }), [])
 
   const resumeAudioContext = useCallback(() => {
     try {
@@ -263,7 +283,7 @@ export function useAudioPlaybackEngine({
     const source = context.createMediaElementSource(audio)
     const gain = context.createGain()
     source.connect(gain)
-    gain.connect(context.destination)
+    gain.connect(getMasterGain())
     const controller: NativeAudioController = {
       audio,
       source,
@@ -283,12 +303,12 @@ export function useAudioPlaybackEngine({
     audio.load()
     controllersRef.current.set(clip.id, controller)
     return controller
-  }, [getAudioContext])
+  }, [getAudioContext, getMasterGain])
 
   const syncAudioForTime = useCallback((timelineTime: number, shouldPlay: boolean) => {
     const activeIds = new Set<string>()
 
-    clips.forEach((clip) => {
+    clipsAt(timelineTime).forEach((clip) => {
       if (!effectiveAudioIds.has(clip.id)) return
       const range = getClipRange(clip)
       if (
@@ -370,7 +390,7 @@ export function useAudioPlaybackEngine({
     // video/audio clips just like the export graph.
     if (videoRef.current) videoRef.current.muted = true
   }, [
-    clips,
+    clipsAt,
     ensureController,
     ensurePitchProxy,
     effectiveAudioIds,
@@ -430,6 +450,7 @@ export function useAudioPlaybackEngine({
     if (audioContextRef.current) {
       void audioContextRef.current.close().catch(() => {})
       audioContextRef.current = null
+      masterGainRef.current = null
     }
   }, [stopAllAudio])
 

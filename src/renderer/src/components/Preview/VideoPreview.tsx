@@ -3,26 +3,26 @@
 // 自动识别纯音频文件，展示不同 UI
 // ============================================================
 
-import React, { useCallback, useEffect, useMemo, useRef } from 'react'
-import { Film, Pause, Play, SkipBack, SkipForward, Upload } from 'lucide-react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Grid3x3, Maximize, Minimize, Pause, Play, Repeat, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from 'lucide-react'
 import { useProjectStore } from '../../stores/project-store'
 import { useShallow } from 'zustand/react/shallow'
-import { formatTime, mediaUrlToPath, toMediaUrl } from '../../lib/utils'
+import { clamp, formatTime, mediaUrlToPath, parseTime, toMediaUrl } from '../../lib/utils'
+import { useUiStore } from '../../stores/ui-store'
+import { togglePreviewFullscreen } from '../../lib/preview-fullscreen'
+import { findActiveSubtitles } from '@shared/subtitle-utils'
+import { activePrivacy } from '@shared/privacy'
+import { getTimelineIndex } from '@shared/timeline-index'
+import SourceSurface from './SourceSurface'
+import { PrivacyHandle, TitleLayer } from './OverlayHandles'
 import {
-  compareVideoOverlayOrder,
   getClipTimelineRange,
-  getTopmostVideoClipAtTime,
   timelineTimeToMediaTime
 } from '../../../../shared/timeline-utils'
-import { Badge, Button, IconButton } from '../ui'
-import {
-  getTimelineTransitionTiming
-} from '../../../../shared/transition-utils'
-import type { TimelineTransitionTiming } from '../../../../shared/transition-utils'
+import { Badge, IconButton } from '../ui'
 import type {
   MediaOperation,
   TimelineClip,
-  TimelineTransition,
   TransformParams,
   TransitionEffectType
 } from '../../../../shared/types'
@@ -46,7 +46,7 @@ interface VideoPreviewProps {
   onEnded: (index: VideoBufferIndex) => void
   togglePlay: () => void
   step: (seconds: number) => void
-  onOpenFiles: () => void
+  seekTo: (time: number) => void
 }
 
 function getSourceFrameRect(
@@ -77,10 +77,6 @@ function getSourceFrameRect(
 }
 
 type TransitionSide = 'left' | 'right'
-
-interface ActiveTransitionPreview extends TimelineTransitionTiming {
-  progress: number
-}
 
 const DEFAULT_TRANSFORM: TransformParams = {
   fit: 'contain',
@@ -136,31 +132,6 @@ function buildVideoLayerStyle(
     transform: `${transformPrefix}${baseTransform}`.trim(),
     transformOrigin: 'center center'
   }
-}
-
-function findActiveTransitionPreview(
-  transitions: TimelineTransition[],
-  clips: TimelineClip[],
-  operationsByClip: Record<string, MediaOperation[]>,
-  currentTime: number
-): ActiveTransitionPreview | null {
-  let active: ActiveTransitionPreview | null = null
-  transitions.forEach((transition) => {
-    const timing = getTimelineTransitionTiming(transition, clips, operationsByClip)
-    if (!timing || currentTime < timing.start || currentTime > timing.end) return
-    const progress = clamp01((currentTime - timing.start) / timing.duration)
-    if (
-      !active ||
-      timing.trackIndex > active.trackIndex ||
-      (timing.trackIndex === active.trackIndex && timing.start > active.start)
-    ) {
-      active = {
-        ...timing,
-        progress
-      }
-    }
-  })
-  return active
 }
 
 function getTransitionLayerOpacity(
@@ -311,7 +282,57 @@ const PreviewVideoLayer: React.FC<{
     )
     return () => cleanup.forEach((dispose) => dispose())
   }, [clip, currentTime, operationsByClip, playing])
-  return <video ref={ref} className="pointer-events-none absolute inset-0" style={style} muted playsInline aria-hidden="true" />
+  const mask = activePrivacy(operationsByClip[clip.id])
+  return <>
+    {!clip.mediaInfo.isImage && <video ref={ref} className="pointer-events-none absolute inset-0"
+      style={mask ? { ...style, opacity: 0 } : style} muted playsInline aria-hidden="true" />}
+    {(mask || clip.mediaInfo.isImage) && <SourceSurface clip={clip} mask={mask} video={ref} style={style} />}
+  </>
+}
+
+/** Current time that turns into a text field on click, so a time can be typed to jump there. */
+const TimecodeField: React.FC<{ duration: number; seekTo: (time: number) => void }> = ({ duration, seekTo }) => {
+  const { t } = usePreferences()
+  const currentTime = useProjectStore((state) => state.currentTime)
+  const [text, setText] = useState<string | null>(null)
+
+  const commit = (): void => {
+    const parsed = text === null ? null : parseTime(text.trim())
+    if (parsed !== null) seekTo(clamp(parsed, 0, duration))
+    setText(null)
+  }
+
+  if (text === null) {
+    return (
+      <button
+        type="button"
+        className="rounded-xs px-1.5 py-0.5 font-mono text-[13px] font-medium tabular-nums text-text-primary outline-none transition-colors hover:bg-panel-hover focus-visible:ring-2 focus-visible:ring-accent"
+        title={t('点击输入时间并跳转', 'Click to type a time and jump there')}
+        aria-label={t(`当前时间 ${formatTime(currentTime)}，点击输入时间跳转`, `Current time ${formatTime(currentTime)}; click to jump to a time`)}
+        onClick={() => setText(formatTime(currentTime))}
+      >
+        {formatTime(currentTime)}
+      </button>
+    )
+  }
+  return (
+    <input
+      autoFocus
+      aria-label={t('跳转到时间', 'Jump to time')}
+      className="ui-input h-7 min-h-7 w-[84px] px-1.5 py-0 font-mono text-[13px] tabular-nums"
+      value={text}
+      onChange={(event) => setText(event.target.value)}
+      onFocus={(event) => event.currentTarget.select()}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') event.currentTarget.blur()
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          setText(null)
+        }
+      }}
+    />
+  )
 }
 
 const VideoPreview: React.FC<VideoPreviewProps> = ({
@@ -323,9 +344,16 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
   onEnded,
   togglePlay,
   step,
-  onOpenFiles
+  seekTo
 }) => {
   const { t } = usePreferences()
+  const { loop, muted, previewVolume, showGuides, toggleLoop, toggleMuted, toggleGuides, setPreviewVolume } = useUiStore()
+  const [fullscreen, setFullscreen] = useState(false)
+  useEffect(() => {
+    const update = (): void => setFullscreen(document.fullscreenElement !== null)
+    document.addEventListener('fullscreenchange', update)
+    return () => document.removeEventListener('fullscreenchange', update)
+  }, [])
   const {
     playing,
     currentTime,
@@ -334,6 +362,7 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
     operationsByClip,
     transitions,
     projectSettings,
+    subtitles, subtitleStyle,
     selectedClipId,
     showToast,
     activateClip,
@@ -348,6 +377,7 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
     operationsByClip: state.operationsByClip,
     transitions: state.transitions,
     projectSettings: state.projectSettings,
+    subtitles: state.subtitles, subtitleStyle: state.subtitleStyle,
     selectedClipId: state.selectedClipId,
     showToast: state.showToast,
     activateClip: state.activateClip,
@@ -365,11 +395,14 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
     transformY: number
   } | null>(null)
 
-  const activeVideoClip = getTopmostVideoClipAtTime(clips, operationsByClip, currentTime)
-  const activeTransitionPreview = useMemo(
-    () => findActiveTransitionPreview(transitions, clips, operationsByClip, currentTime),
-    [clips, currentTime, operationsByClip, transitions]
-  )
+  const timeline = getTimelineIndex(clips, operationsByClip, transitions)
+  const activeVideoLayers = timeline.videosAt(currentTime)
+  const activeVideoClip = activeVideoLayers[activeVideoLayers.length - 1] ?? null
+  const currentMask = activeVideoClip && activePrivacy(operationsByClip[activeVideoClip.id])
+  const timing = timeline.activeTransition(currentTime)
+  const activeTransitionPreview = timing && {
+    ...timing, progress: clamp01((currentTime - timing.start) / timing.duration)
+  }
 
   const previewSourceClip = activeVideoClip ?? activeTransitionPreview?.left ?? null
   const sourceFile = previewSourceClip?.filePath ?? null
@@ -377,7 +410,7 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
   const pixelFormat = mediaInfo?.pixelFormat || ''
   const playbackProxyFailed = mediaInfo?.playbackProxyFailed
   const isLikelyUnsupported = Boolean(
-    mediaInfo?.hasVideo &&
+    mediaInfo?.hasVideo && !mediaInfo.isImage &&
     pixelFormat &&
     !['yuv420p', 'yuvj420p', 'nv12', 'p010le', 'yuv420p10le'].includes(pixelFormat)
   )
@@ -392,13 +425,6 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
   const canvasHeight = projectSettings.canvas.preset === 'source' && sourceCanvasClip?.mediaInfo.height
     ? sourceCanvasClip.mediaInfo.height
     : projectSettings.canvas.height
-  const activeVideoLayers = useMemo(() => clips
-    .filter((clip) => {
-      if (clip.track !== 'video' || !clip.mediaInfo.hasVideo) return false
-      const range = getClipTimelineRange(clip, operationsByClip)
-      return currentTime >= range.start && currentTime < range.end
-    })
-    .sort(compareVideoOverlayOrder), [clips, currentTime, operationsByClip])
   const supportingVideoLayers = activeVideoLayers.filter((clip) => clip.id !== activeVideoClip?.id)
 
   const hasActiveVideoClip = !!activeVideoClip
@@ -541,21 +567,23 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
     }
     return { role: 'standby', style: hiddenVideoStyle }
   }
-  const hasVideoBuffers = clips.some((clip) => clip.track === 'video' && clip.mediaInfo.hasVideo)
+  const hasVideoBuffers = sourceCanvasClip !== null
   const canvasStyle: React.CSSProperties = {
+    // Keep track layers and draggable overlays beneath dialogs, even on high-numbered tracks.
+    isolation: 'isolate',
     aspectRatio: `${canvasWidth} / ${canvasHeight}`,
     backgroundColor: projectSettings.canvas.backgroundColor,
     height: '100%',
     width: 'auto',
     maxWidth: '100%',
     maxHeight: '100%',
-    border: '1px solid rgba(255, 255, 255, 0.5)',
-    boxShadow: '0 0 0 1px rgba(0, 0, 0, 0.85), 0 18px 42px rgba(0, 0, 0, 0.4)'
+    borderRadius: 3,
+    boxShadow: '0 0 0 1px rgb(255 255 255 / 0.1), 0 14px 40px rgb(0 0 0 / 0.45)'
   }
   const previewStageStyle: React.CSSProperties = {
     backgroundColor: 'rgb(var(--canvas-bg))',
     backgroundImage:
-      'linear-gradient(45deg, rgb(var(--text-primary) / 0.045) 25%, transparent 25%), linear-gradient(-45deg, rgb(var(--text-primary) / 0.045) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgb(var(--text-primary) / 0.045) 75%), linear-gradient(-45deg, transparent 75%, rgb(var(--text-primary) / 0.045) 75%)',
+      'linear-gradient(45deg, rgb(var(--text-primary) / 0.028) 25%, transparent 25%), linear-gradient(-45deg, rgb(var(--text-primary) / 0.028) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgb(var(--text-primary) / 0.028) 75%), linear-gradient(-45deg, transparent 75%, rgb(var(--text-primary) / 0.028) 75%)',
     backgroundPosition: '0 0, 0 12px, 12px -12px, -12px 0px',
     backgroundSize: '24px 24px'
   }
@@ -571,83 +599,89 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
     top: `${(sourceFrameRect.top / canvasHeight) * 100}%`,
     width: `${(sourceFrameRect.width / canvasWidth) * 100}%`,
     height: `${(sourceFrameRect.height / canvasHeight) * 100}%`,
-    border: `1px dashed ${selectedClipId === activeVideoClip?.id ? 'rgb(var(--accent))' : 'rgba(255, 255, 255, 0.7)'}`,
-    boxShadow: '0 0 0 1px rgba(0, 0, 0, 0.8), inset 0 0 0 1px rgba(0, 0, 0, 0.35)'
+    border: selectedClipId === activeVideoClip?.id ? '1.5px solid rgb(var(--accent))' : '1px dashed rgb(255 255 255 / 0.45)',
+    boxShadow: selectedClipId === activeVideoClip?.id ? '0 0 0 1px rgb(0 0 0 / 0.5)' : '0 0 0 1px rgb(0 0 0 / 0.55)'
   }
+  const iconProps = { size: 15, strokeWidth: 1.75 } as const
+  const volumePercent = Math.round((muted ? 0 : previewVolume) * 100)
+  const VolumeIcon = volumePercent === 0 ? VolumeX : volumePercent < 50 ? Volume1 : Volume2
   const playbackControls = (
-    <div className="ui-material flex min-h-11 items-center gap-1.5 rounded-md px-2 py-1.5">
-      <IconButton label={t('后退 5 秒', 'Back 5 seconds')} icon={<SkipBack aria-hidden size={16} fill="currentColor" />} onClick={() => step(-5)} />
-      <IconButton
-        label={playing ? t('暂停', 'Pause') : t('播放', 'Play')}
-        variant="primary"
-        icon={playing ? <Pause aria-hidden size={17} fill="currentColor" /> : <Play aria-hidden size={17} fill="currentColor" />}
-        onClick={togglePlay}
-      />
-      <IconButton label={t('前进 5 秒', 'Forward 5 seconds')} icon={<SkipForward aria-hidden size={16} fill="currentColor" />} onClick={() => step(5)} />
-      <div className="flex-1" />
-      <span className="px-1 font-mono text-xs tabular-nums text-text-secondary">
-        {formatTime(currentTime)} <span className="text-text-muted">/ {formatTime(timelineDuration)}</span>
-      </span>
-      {mediaInfo ? <Badge>{`${mediaInfo.width}×${mediaInfo.height} · ${mediaInfo.fps} fps`}</Badge> : <Badge>J / K / L</Badge>}
-      {isLikelyUnsupported && <Badge tone="danger">{t(`像素格式可能不兼容：${pixelFormat}`, `Pixel format may be incompatible: ${pixelFormat}`)}</Badge>}
-      {playbackProxyFailed && <Badge tone="danger">{t('代理生成失败', 'Proxy generation failed')}</Badge>}
+    <div className="grid h-12 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 border-t border-border-subtle px-2.5">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <TimecodeField duration={timelineDuration} seekTo={seekTo} />
+        <span className="shrink-0 font-mono text-xs tabular-nums text-text-muted">/ {formatTime(timelineDuration)}</span>
+        {mediaInfo && <Badge className="ml-1 hidden shrink-0 xl:inline-flex">{`${mediaInfo.width}×${mediaInfo.height} · ${mediaInfo.fps} fps`}</Badge>}
+        {isLikelyUnsupported && <Badge tone="danger" className="min-w-0 truncate">{t(`像素格式可能不兼容：${pixelFormat}`, `Pixel format may be incompatible: ${pixelFormat}`)}</Badge>}
+        {playbackProxyFailed && <Badge tone="danger" className="min-w-0 truncate">{t('代理生成失败', 'Proxy generation failed')}</Badge>}
+      </div>
+
+      <div className="flex items-center gap-1">
+        <IconButton label={t('后退 5 秒', 'Back 5 seconds')} icon={<SkipBack aria-hidden size={15} fill="currentColor" />} onClick={() => step(-5)} tooltipSide="top" />
+        <button
+          type="button"
+          aria-label={playing ? t('暂停', 'Pause') : t('播放', 'Play')}
+          title={t('播放 / 暂停 (Space)', 'Play / Pause (Space)')}
+          onClick={togglePlay}
+          className="flex h-9 w-9 items-center justify-center rounded-full bg-accent-gradient text-white shadow-accent outline-none transition-[transform,filter] duration-fast hover:brightness-110 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-panel active:scale-95"
+        >
+          {playing
+            ? <Pause aria-hidden size={16} fill="currentColor" />
+            : <Play aria-hidden size={16} fill="currentColor" className="translate-x-px" />}
+        </button>
+        <IconButton label={t('前进 5 秒', 'Forward 5 seconds')} icon={<SkipForward aria-hidden size={15} fill="currentColor" />} onClick={() => step(5)} tooltipSide="top" />
+      </div>
+
+      <div className="flex min-w-0 items-center justify-end gap-0.5">
+        <IconButton label={loop ? t('关闭循环播放', 'Turn off loop') : t('循环播放', 'Loop playback')} icon={<Repeat aria-hidden {...iconProps} />} active={loop} onClick={toggleLoop} tooltipSide="top" />
+        <IconButton label={muted || volumePercent === 0 ? t('取消静音', 'Unmute') : t('静音', 'Mute')} icon={<VolumeIcon aria-hidden {...iconProps} />} onClick={toggleMuted} tooltipSide="top" />
+        <input
+          type="range"
+          aria-label={t('预览音量', 'Preview volume')}
+          title={t('预览音量（不影响导出）', 'Preview volume (does not affect exports)')}
+          min={0}
+          max={100}
+          step={1}
+          value={volumePercent}
+          onChange={(event) => setPreviewVolume(Number(event.target.value) / 100)}
+          className="mr-1 hidden w-16 lg:block"
+          style={{ '--fill': `${volumePercent}%` } as React.CSSProperties}
+        />
+        <IconButton label={showGuides ? t('隐藏参考线', 'Hide guides') : t('显示参考线', 'Show guides')} icon={<Grid3x3 aria-hidden {...iconProps} />} active={showGuides} onClick={toggleGuides} tooltipSide="top" />
+        <IconButton
+          label={fullscreen ? t('退出全屏 (F)', 'Exit fullscreen (F)') : t('全屏预览 (F)', 'Fullscreen preview (F)')}
+          icon={fullscreen ? <Minimize aria-hidden {...iconProps} /> : <Maximize aria-hidden {...iconProps} />}
+          onClick={togglePreviewFullscreen}
+          tooltipSide="top"
+        />
+      </div>
     </div>
   )
 
-  if (clips.length === 0) {
-    return (
-      <div className="relative flex flex-1 items-center justify-center overflow-hidden rounded-lg border border-border-subtle bg-bg-canvas">
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-0 opacity-40"
-          style={{
-            backgroundImage: 'linear-gradient(rgb(var(--border-subtle) / 0.18) 1px, transparent 1px), linear-gradient(90deg, rgb(var(--border-subtle) / 0.18) 1px, transparent 1px)',
-            backgroundSize: '32px 32px'
-          }}
-        />
-        <div className="relative max-w-md px-8 text-center">
-          <div aria-hidden className="mx-auto mb-6 w-72 overflow-hidden rounded-lg border border-border bg-panel/90 shadow-panel">
-            <div className="relative flex h-24 items-center justify-center bg-bg-canvas">
-              <Film size={24} strokeWidth={1.35} className="text-text-muted" />
-              <span className="absolute bottom-2 right-3 font-mono text-[9px] tabular-nums text-text-muted">00:00:00</span>
-            </div>
-            <div className="relative h-16 border-t border-border-subtle bg-panel-muted/75">
-              <div className="absolute left-3 right-3 top-3 h-3 rounded-xs border border-timeline-video/35 bg-timeline-video/20" />
-              <div className="absolute left-3 right-12 top-9 h-2.5 rounded-xs border border-timeline-audio/35 bg-timeline-audio/20" />
-              <div className="absolute bottom-0 left-[38%] top-0 w-px bg-danger shadow-[0_0_5px_rgb(var(--danger)/0.45)]">
-                <span className="absolute -left-[4px] top-0 h-0 w-0 border-x-[4px] border-t-[6px] border-x-transparent border-t-danger" />
-              </div>
-            </div>
-          </div>
-          <h1 className="text-xl font-semibold tracking-[-0.025em] text-text-primary">{t('把第一段素材放上时间线', 'Put your first clip on the timeline')}</h1>
-          <p className="mt-2 text-sm leading-relaxed text-text-secondary">{t('选择视频或音频，或直接从资源管理器拖到窗口中。', 'Choose video or audio, or drag it here from File Explorer.')}</p>
-          <Button className="mt-5" size="lg" variant="primary" leadingIcon={<Upload aria-hidden size={17} strokeWidth={1.75} />} onClick={onOpenFiles}>
-            {t('导入媒体', 'Import media')}
-          </Button>
-          <p className="mt-4 text-[11px] text-text-muted">{t('支持常见视频与音频格式 · 所有处理均在本地完成', 'Common video and audio formats · Everything is processed locally')}</p>
-        </div>
-      </div>
-    )
-  }
+  const visibleText = findActiveSubtitles(subtitles, currentTime)
+  const activeCues = visibleText.filter(cue => !cue.title)
+  const activeTitles = visibleText.filter(cue => cue.title)
+  // Container-height units scale against the displayed canvas, including fullscreen and panel resize.
+  const scaled = (pixels: number) => (100 * pixels / canvasHeight) + 'cqh'
+  const outline = subtitleStyle.outlineWidth
+  const shadow = outline ? [[-1,0],[1,0],[0,-1],[0,1],[-0.7,-0.7],[0.7,-0.7],[-0.7,0.7],[0.7,0.7]]
+    .map(([x,y]) => [scaled(x * outline), scaled(y * outline), subtitleStyle.outlineColor].join(' ')).join(', ') : undefined
+  if (clips.length === 0 && !subtitles.length) return null
 
-  if (!sourceFile) {
+  if (!sourceFile && !visibleText.length && !hasVideoBuffers) {
     return (
-      <div className="flex-1 flex flex-col min-h-0">
-        <div
-          className="flex-1 flex items-center justify-center rounded-lg overflow-hidden min-h-0"
-          style={previewStageStyle}
-        >
-        </div>
-        <div className="mt-2">{playbackControls}</div>
+      <div data-preview-shell className="ui-card flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="min-h-0 flex-1" style={previewStageStyle} />
+        {playbackControls}
       </div>
     )
   }
 
   return (
-    <div className="flex-1 flex flex-col min-h-0">
+    <div data-preview-shell className="ui-card flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Media container */}
       <div
-        className="flex-1 flex items-center justify-center rounded-lg overflow-hidden min-h-0 relative"
+        data-preview-stage
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3"
         style={previewStageStyle}
       >
         <div
@@ -657,9 +691,6 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
           data-preview-timeline-time={currentTime.toFixed(4)}
           data-active-transition-id={activeTransitionPreview?.transition.id || ''}
         >
-        {!hasActiveVideoClip && !hasTransitionPreview && (
-          <div className="absolute inset-0 bg-black" />
-        )}
         {supportingVideoLayers
           .filter((clip) => !activeTransitionPreview || (
             clip.id !== activeTransitionPreview.left.id && clip.id !== activeTransitionPreview.right.id
@@ -680,15 +711,20 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
         {hasVideoBuffers && videoBufferRefs.map((ref, rawIndex) => {
           const index = rawIndex as VideoBufferIndex
           const presentation = getVideoBufferPresentation(index)
+          const clip = presentation.role === 'main' ? activeVideoClip :
+            presentation.role === 'transition-left' ? activeTransitionPreview?.left :
+            presentation.role === 'transition-right' ? activeTransitionPreview?.right : undefined
+          const mask = clip && activePrivacy(operationsByClip[clip.id])
+          const useSurface = Boolean(mask || clip?.mediaInfo.isImage)
           return (
+            <React.Fragment key={index}>
             <video
-              key={index}
               ref={ref}
               data-preview-video={presentation.role}
               data-preview-buffer-index={index}
               data-preview-clip-id={videoBufferClipIds[index] || ''}
               className="pointer-events-none absolute inset-0"
-              style={presentation.style}
+              style={useSurface ? hiddenVideoStyle : presentation.style}
               onLoadedMetadata={() => onLoadedMetadata(index)}
               onEnded={() => onEnded(index)}
               loop={false}
@@ -697,7 +733,7 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
               onError={(event) => {
                 const error = event.currentTarget.error
                 console.error('Video playback error:', error)
-                if (presentation.role === 'standby' || (isLikelyUnsupported && !playbackProxyFailed)) return
+                if (presentation.role === 'standby' || clip?.mediaInfo.isImage || (isLikelyUnsupported && !playbackProxyFailed)) return
                 showToast(
                   playbackProxyFailed
                     ? translate('视频兼容代理生成失败，请检查素材文件', 'Compatible video proxy generation failed. Check the media file.')
@@ -711,6 +747,9 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
               playsInline
               aria-hidden="true"
             />
+            {clip && useSurface && <SourceSurface key={clip.id} clip={clip} video={ref}
+              mask={mask || undefined} style={presentation.style} />}
+            </React.Fragment>
           )
         })}
         {transitionMatteStyle && (
@@ -728,6 +767,7 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
             className={`absolute inset-0 touch-none outline-none focus-visible:ring-2 focus-visible:ring-accent ${activeTransitionPreview ? 'pointer-events-none' : 'cursor-move'}`}
             style={{
               transform: mainVideoStyle.transform,
+              zIndex: 997,
               transformOrigin: 'center center'
             }}
             onPointerDown={beginTransformDrag}
@@ -753,13 +793,40 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
             <div
               className="absolute"
               style={sourceFrameStyle}
-            />
+            >
+              {activeVideoClip && activeVideoClip.id === selectedClipId && currentMask && !playing && !hasTransitionPreview &&
+                <PrivacyHandle mask={currentMask} clipId={activeVideoClip.id} transform={transform} />}
+            </div>
+          </div>
+        )}
+        {visibleText.length > 0 && (
+          <div className="pointer-events-none select-none absolute inset-0" style={{ containerType: 'size', zIndex: 998, fontFamily: subtitleStyle.fontFamily }}>
+            <div className="absolute inset-0 flex flex-col items-center overflow-hidden text-center"
+              style={{ justifyContent: { top: 'flex-start', center: 'center', bottom: 'flex-end' }[subtitleStyle.position],
+                paddingBlock: subtitleStyle.position === 'center' ? 0 : scaled(subtitleStyle.marginV),
+                color: subtitleStyle.fontColor, fontFamily: subtitleStyle.fontFamily, fontSize: scaled(subtitleStyle.fontSize),
+                lineHeight: 1.15, textShadow: shadow }}>
+              {activeCues.map(cue => <span key={cue.id} className="max-w-full whitespace-pre-wrap break-words"
+                style={{ backgroundColor: subtitleStyle.backgroundColor + Math.round(subtitleStyle.backgroundOpacity * 2.55).toString(16).padStart(2, '0') }}>
+                {cue.text}
+              </span>)}
+            </div>
+            {activeTitles.map(cue => <TitleLayer key={cue.id} cue={cue} canvasHeight={canvasHeight} playing={playing} />)}
+          </div>
+        )}
+        {showGuides && (
+          <div aria-hidden className="pointer-events-none absolute inset-0" style={{ zIndex: 999 }}>
+            <div className="absolute inset-y-0 left-1/3 w-px bg-white/35" />
+            <div className="absolute inset-y-0 left-2/3 w-px bg-white/35" />
+            <div className="absolute inset-x-0 top-1/3 h-px bg-white/35" />
+            <div className="absolute inset-x-0 top-2/3 h-px bg-white/35" />
+            <div className="absolute inset-[5%] border border-dashed border-white/45" />
           </div>
         )}
         </div>
       </div>
 
-      <div className="mt-2">{playbackControls}</div>
+      {playbackControls}
     </div>
   )
 }

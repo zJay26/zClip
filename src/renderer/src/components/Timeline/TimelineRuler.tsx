@@ -97,7 +97,7 @@ const TimelineRuler: React.FC<TimelineRulerProps> = ({
       onMouseDown={handleMouseDown}
     >
       {/* Ruler background */}
-      <div className="absolute inset-0 bg-surface-light border-b border-surface-border" />
+      <div className="absolute inset-0 border-b border-border-subtle" />
 
       {/* Tick marks */}
       {ticks.map((tick, i) => (
@@ -109,13 +109,13 @@ const TimelineRuler: React.FC<TimelineRulerProps> = ({
           <div
             className={`w-px ${
               tick.major
-                ? 'h-3 bg-text-muted/40'
-                : 'h-1.5 bg-text-muted/20'
+                ? 'h-2.5 bg-text-muted/45'
+                : 'h-1 bg-text-muted/25'
             }`}
           />
           {tick.major && (
             <span
-              className="absolute bottom-3 -translate-x-1/2 text-[10px] text-text-muted font-mono whitespace-nowrap pointer-events-none"
+              className="pointer-events-none absolute bottom-[11px] left-1.5 whitespace-nowrap font-mono text-[10px] tabular-nums text-text-muted"
             >
               {formatTime(tick.time)}
             </span>

@@ -61,7 +61,7 @@ describe('audio control subscriptions', () => {
   })
 
   test('rerenders when a linked audio operation changes', () => {
-    render(<VolumeControl hideHeader />)
+    render(<VolumeControl />)
     expect(screen.getByRole('slider')).toHaveValue('125')
 
     act(() => {

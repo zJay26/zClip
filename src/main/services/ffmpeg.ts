@@ -39,10 +39,10 @@ const DEFAULT_PROBE_TIMEOUT_MS = 30_000
 const EXPORT_STALL_TIMEOUT_MS = 5 * 60_000
 
 export function terminateProcess(proc: ChildProcess): void {
-  if (proc.exitCode !== null || proc.killed) return
+  if (proc.exitCode !== null || proc.signalCode !== null || proc.killed) return
   proc.kill('SIGTERM')
   const forceTimer = setTimeout(() => {
-    if (proc.exitCode !== null) return
+    if (proc.exitCode !== null || proc.signalCode !== null) return
     if (process.platform === 'win32' && proc.pid) {
       const killer = spawn('taskkill', ['/pid', String(proc.pid), '/t', '/f'], { windowsHide: true })
       killer.unref()
@@ -51,6 +51,7 @@ export function terminateProcess(proc: ChildProcess): void {
     }
   }, 2_000)
   forceTimer.unref()
+  proc.once('close', () => clearTimeout(forceTimer))
 }
 
 export function probe(

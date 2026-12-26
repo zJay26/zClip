@@ -6,7 +6,7 @@ import { app } from 'electron'
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
-import type { MediaInfo } from '../../shared/types'
+import type { MediaInfo, ProxyMode } from '../../shared/types'
 import { runMediaJob } from './media-job-manager'
 import { scheduleCacheEnforcement, touchCacheFile } from './cache-manager'
 
@@ -66,11 +66,25 @@ function needsProxy(filePath: string, info: MediaInfo): boolean {
   return false
 }
 
+export function proxyDimensions(filePath: string, info: MediaInfo, mode: ProxyMode) {
+  if (info.isImage) return null
+  const pixels = info.width * info.height
+  const automatic = mode === 'auto' && (pixels > 1920 * 1080 || (info.fps > 60 && pixels >= 1280 * 720))
+  const height = mode === '540p' ? 540 : mode === '720p' || automatic ? 720 : 1080
+  const width = Math.round(height * 16 / 9)
+  const performance = mode !== 'compatibility' && (automatic ||
+    (mode !== 'auto' && (Math.max(info.width, info.height) > width || Math.min(info.width, info.height) > height)))
+  if (!needsProxy(filePath, info) && !(performance && info.hasVideo)) return null
+  return info.width < info.height ? { width: height, height: width } : { width, height }
+}
+
 export async function ensurePlaybackPath(
   filePath: string,
-  info: MediaInfo
+  info: MediaInfo,
+  mode: ProxyMode = 'auto'
 ): Promise<{ playbackPath: string; isProxy: boolean }> {
-  if (!needsProxy(filePath, info)) {
+  const size = proxyDimensions(filePath, info, mode)
+  if (!size) {
     return { playbackPath: filePath, isProxy: false }
   }
 
@@ -81,6 +95,7 @@ export async function ensurePlaybackPath(
   const key = hashKey(
     JSON.stringify({
       filePath,
+      preview: size,
       size: stat.size,
       mtime: stat.mtimeMs,
       container: info.containerFormat,
@@ -99,7 +114,7 @@ export async function ensurePlaybackPath(
           ? [
               '-y', '-i', filePath,
               '-map', '0:v:0?', '-map', '0:a:0?',
-              '-vf', `scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,fps=${Math.min(60, Math.max(1, info.fps || 30)).toFixed(3)}`,
+              '-vf', `scale=w='min(${size.width},iw)':h='min(${size.height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,fps=${Math.min(60, Math.max(1, info.fps || 30)).toFixed(3)}`,
               '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '23',
               '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tempPath
             ]

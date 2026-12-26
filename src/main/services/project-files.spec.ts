@@ -17,6 +17,7 @@ import {
   clearAutosave,
   getAutosavePath,
   getRecentProjects,
+  readAutosave,
   writeAutosave,
   writeProjectFile,
   readProjectFile
@@ -64,6 +65,21 @@ describe('project file operation ordering', () => {
   test('orders autosave deletion after an in-flight write', async () => {
     await Promise.all([writeAutosave(emptyProject), clearAutosave()])
     await expect(fs.access(getAutosavePath())).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  test('migrates v1 in memory and writes v2 with subtitles and a recoverable v1 backup', async () => {
+    const target = path.join(electronState.userData, 'legacy.zclip')
+    const legacy = { ...emptyProject, subtitles: [{ id: 'cue', startTime: 0, endTime: 1, text: 'retained' }] }
+    const raw = JSON.stringify(legacy)
+    await fs.writeFile(target, raw)
+    const migrated = await readProjectFile(target)
+    expect(migrated).toMatchObject({ schemaVersion: 2, minReaderVersion: 2, subtitles: legacy.subtitles })
+    expect(await fs.readFile(target, 'utf8')).toBe(raw)
+    await writeProjectFile(target, migrated)
+    expect(await fs.readFile(target + '.bak', 'utf8')).toBe(raw)
+    expect(JSON.parse(await fs.readFile(target, 'utf8'))).toMatchObject({ schemaVersion: 2, subtitles: legacy.subtitles })
+    await writeAutosave(legacy)
+    expect(await readAutosave()).toMatchObject({ schemaVersion: 2, minReaderVersion: 2, subtitles: legacy.subtitles })
   })
 
   test('an empty project can replace and reopen an existing saved document with a backup', async () => {

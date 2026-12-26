@@ -84,15 +84,32 @@ export function getEligibleTransitionCuts(
   return cuts.sort((a, b) => a.boundary - b.boundary || a.trackIndex - b.trackIndex)
 }
 
+// Store edits replace clips/operations immutably. Weak keys keep lookup tables
+// alive only as long as the corresponding document snapshot is reachable.
+type ClipOperations = Record<string, MediaOperation[]>
+type CutIndex = { cuts: TransitionCut[]; after: Map<string, TransitionCut> }
+const cutIndexes = new WeakMap<TimelineClip[], WeakMap<ClipOperations, CutIndex>>()
+
+export function getTransitionCutIndex(clips: TimelineClip[], operations: ClipOperations): CutIndex {
+  let byOperations = cutIndexes.get(clips)
+  if (!byOperations) cutIndexes.set(clips, byOperations = new WeakMap())
+  let index = byOperations.get(operations)
+  if (!index) {
+    const cuts = getEligibleTransitionCuts(clips, operations)
+    index = { cuts, after: new Map(cuts.map(cut => [cut.left.id, cut])) }
+    byOperations.set(operations, index)
+  }
+  return index
+}
+
 export function findTransitionCut(
   clips: TimelineClip[],
   operationsByClip: Record<string, MediaOperation[]>,
   leftClipId: string,
   rightClipId: string
 ): TransitionCut | null {
-  return getEligibleTransitionCuts(clips, operationsByClip).find(
-    (cut) => cut.left.id === leftClipId && cut.right.id === rightClipId
-  ) ?? null
+  const cut = getTransitionCutIndex(clips, operationsByClip).after.get(leftClipId)
+  return cut?.right.id === rightClipId ? cut : null
 }
 
 export function clampTimelineTransition(
@@ -262,9 +279,8 @@ export function getTimelineTransitionTiming(
 }
 
 /**
- * Keeps both sources continuous with ordinary timeline playback. When a clip
- * has no media handle beyond its edit point, its edge frame is held instead
- * of remapping a whole source segment and jumping at transition entry/exit.
+ * Share the exact media-time endpoints between preview and render. Missing
+ * handles stretch available frames across the transition without a pause.
  */
 export function transitionTimelineTimeToMediaTime(
   timing: TimelineTransitionTiming,

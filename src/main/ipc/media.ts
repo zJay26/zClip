@@ -15,7 +15,7 @@ import {
   authorizeMediaPath,
   isSupportedMediaPath
 } from '../security/media-access'
-import { AUDIO_EXTENSIONS, MEDIA_EXTENSIONS, VIDEO_EXTENSIONS } from '../../shared/media-formats'
+import { AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, MEDIA_EXTENSIONS, VIDEO_EXTENSIONS } from '../../shared/media-formats'
 import fs from 'fs/promises'
 
 async function canonicalMediaPaths(filePaths: string[], limit = 200): Promise<string[]> {
@@ -57,6 +57,10 @@ export function registerMediaHandlers(): void {
         {
           name: '音频文件',
           extensions: [...AUDIO_EXTENSIONS]
+        },
+        {
+          name: '图片文件',
+          extensions: [...IMAGE_EXTENSIONS]
         }
       ]
     })
@@ -85,6 +89,10 @@ export function registerMediaHandlers(): void {
         {
           name: '音频文件',
           extensions: [...AUDIO_EXTENSIONS]
+        },
+        {
+          name: '图片文件',
+          extensions: [...IMAGE_EXTENSIONS]
         }
       ]
     })
@@ -123,13 +131,14 @@ export function registerMediaHandlers(): void {
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.PREPARE_PLAYBACK, async (event, filePath: string) => {
+  ipcMain.handle(IPC_CHANNELS.PREPARE_PLAYBACK, async (event, filePath: string, mode: import('../../shared/types').ProxyMode = 'auto') => {
     try {
       assertTrustedIpcEvent(event)
       assertNonEmptyString(filePath, 'filePath')
       const authorizedPath = await assertAuthorizedMediaPath(filePath)
       const info = await getMediaInfo(authorizedPath)
-      const proxy = await ensurePlaybackPath(authorizedPath, info)
+      if (!['auto','compatibility','540p','720p'].includes(mode)) throw new Error('无效的预览模式')
+      const proxy = await ensurePlaybackPath(authorizedPath, info, mode)
       authorizeMediaPath(proxy.playbackPath)
       return { success: true, playbackPath: proxy.playbackPath, playbackIsProxy: proxy.isProxy }
     } catch (error) {

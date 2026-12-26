@@ -6,7 +6,7 @@ import type { ProjectData, RecentProject } from '../../shared/types'
 import { isProjectData, sanitizeProjectForPersistence } from '../../shared/project-validation'
 import { authorizeMediaPaths } from '../security/media-access'
 
-const PROJECT_SCHEMA_VERSION = 1
+const PROJECT_SCHEMA_VERSION = 2
 const RECENT_LIMIT = 10
 const MAX_PROJECT_FILE_BYTES = 25 * 1024 * 1024
 const writeQueues = new Map<string, Promise<void>>()
@@ -62,18 +62,33 @@ export async function readProjectFile(filePath: string): Promise<ProjectData> {
   }
   authorizeMediaPaths(data.clips.map((clip) => clip.filePath))
   await addRecentProject(filePath)
-  return data
+  return migrateProject(data)
+}
+
+/** Upgrade in memory. Never rewrite an older file simply because it was opened. */
+function migrateProject(data: ProjectData): ProjectData {
+  return {
+    ...data,
+    schemaVersion: PROJECT_SCHEMA_VERSION,
+    minReaderVersion: PROJECT_SCHEMA_VERSION,
+    subtitles: data.subtitles ?? [],
+    projectSettings: { ...data.projectSettings, frameRate: data.projectSettings.frameRate ?? 30 }
+  }
+}
+
+function serializeCurrentProject(data: ProjectData): string {
+  const project: ProjectData = {
+    ...migrateProject(sanitizeProjectForPersistence(data)),
+    createdWith: app.getVersion?.() ?? data.createdWith,
+    savedAt: new Date().toISOString()
+  }
+  if (!isProjectData(project)) throw new Error('项目数据校验失败')
+  return serializeProject(project)
 }
 
 export async function writeProjectFile(filePath: string, data: ProjectData): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true })
-  const projectData: ProjectData = {
-    ...sanitizeProjectForPersistence(data),
-    schemaVersion: PROJECT_SCHEMA_VERSION,
-    savedAt: new Date().toISOString()
-  }
-  if (!isProjectData(projectData)) throw new Error('项目数据校验失败')
-  await queuedAtomicWrite(filePath, serializeProject(projectData), true)
+  await queuedAtomicWrite(filePath, serializeCurrentProject(data), true)
   await addRecentProject(filePath)
 }
 
@@ -124,20 +139,14 @@ export async function removeRecentProject(filePath: string): Promise<RecentProje
 }
 
 export async function writeAutosave(data: ProjectData): Promise<void> {
-  const autosaveData: ProjectData = {
-    ...sanitizeProjectForPersistence(data),
-    schemaVersion: PROJECT_SCHEMA_VERSION,
-    savedAt: new Date().toISOString()
-  }
-  if (!isProjectData(autosaveData)) throw new Error('自动保存数据校验失败')
-  const contents = serializeProject(autosaveData)
+  const contents = serializeCurrentProject(data)
   const autosavePath = getAutosavePath()
   await queuedFileOperation(autosavePath, async () => {
     await atomicWrite(autosavePath, contents)
   })
 }
 
-async function queuedAtomicWrite(filePath: string, contents: string, keepBackup = false): Promise<void> {
+export async function queuedAtomicWrite(filePath: string, contents: string, keepBackup = false): Promise<void> {
   await queuedFileOperation(filePath, () => atomicWrite(filePath, contents, keepBackup))
 }
 
@@ -184,7 +193,7 @@ export async function readAutosave(): Promise<ProjectData | null> {
   const data = await readJsonFile<unknown>(getAutosavePath())
   if (!isProjectData(data)) return null
   authorizeMediaPaths(data.clips.map((clip) => clip.filePath))
-  return data
+  return migrateProject(data)
 }
 
 export async function clearAutosave(): Promise<void> {

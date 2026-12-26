@@ -3,8 +3,8 @@
 // 组合 Ruler、TrackHeader、ClipBlock、Playhead、Snap
 // ============================================================
 
-import React, { useRef, useState, useCallback, useEffect, useMemo, useLayoutEffect } from 'react'
-import { Combine, Scissors, ScanLine } from 'lucide-react'
+import React, { useRef, useState, useCallback, useEffect, useMemo } from 'react'
+import { ClipboardPaste, Combine, Copy, FoldHorizontal, Link2, ListX, Magnet, ScanLine, Scissors, Trash2, ZoomIn, ZoomOut } from 'lucide-react'
 import { useProjectStore } from '../../stores/project-store'
 import { useShallow } from 'zustand/react/shallow'
 import { formatTime } from '../../lib/utils'
@@ -13,6 +13,7 @@ import {
   MAX_ZOOM,
   MIN_ZOOM,
   HEADER_WIDTH,
+  SUBTITLE_TRACK_HEIGHT,
   getAdaptiveTrackLayout
 } from './timeline-constants'
 import { useTimelineZoom } from './useTimelineZoom'
@@ -23,6 +24,10 @@ import TimelineClipBlock from './TimelineClipBlock'
 import TimelineTransitionBlock from './TimelineTransitionBlock'
 import TimelineAudioFadeBlock from './TimelineAudioFadeBlock'
 import TimelinePlayhead from './TimelinePlayhead'
+import TimelineAgentCursor from './TimelineAgentCursor'
+import { useAgentUiStore } from '../../stores/agent-ui-store'
+import TimelineSubtitleBlock from './TimelineSubtitleBlock'
+import { findVisibleCues } from '@shared/subtitle-utils'
 import type { MediaOperation, TrimParams } from '../../../../shared/types'
 import { getClipTimelineRange } from '../../../../shared/timeline-utils'
 import { findEmptyIntervals } from '../../stores/timeline-editing'
@@ -35,21 +40,20 @@ import {
   getTransitionDragGeometry,
   getTransitionDragRect
 } from '../../lib/transition-drag'
-import { Badge, Button, Menu, Panel } from '../ui'
+import { Badge, Button, ContextMenu, IconButton, Panel, type ContextMenuItem } from '../ui'
+import { useUiStore } from '../../stores/ui-store'
 import { usePreferences } from '../../contexts/preferences'
 
 interface TimelineProps {
   seekTo: (time: number) => void
 }
 
-const CONTEXT_MENU_MARGIN = 8
-const CONTEXT_MENU_ESTIMATED_WIDTH = 190
-const CONTEXT_MENU_ESTIMATED_HEIGHT = 244
+const ZOOM_STEP = 1.4
 const EMPTY_OPERATIONS: MediaOperation[] = []
 
 const CurrentTimeBadge: React.FC = () => {
   const currentTime = useProjectStore((state) => state.currentTime)
-  return <Badge className="font-mono tabular-nums text-text-primary">{formatTime(currentTime)}</Badge>
+  return <span className="rounded-xs bg-panel-muted px-2 py-1 font-mono text-xs font-medium tabular-nums text-text-primary">{formatTime(currentTime)}</span>
 }
 
 function hasDragType(types: DOMStringList | readonly string[], type: string): boolean {
@@ -60,25 +64,13 @@ function hasDragType(types: DOMStringList | readonly string[], type: string): bo
   return Array.from(types).includes(type)
 }
 
-function getContextMenuPosition(
-  x: number,
-  y: number,
-  width = CONTEXT_MENU_ESTIMATED_WIDTH,
-  height = CONTEXT_MENU_ESTIMATED_HEIGHT
-): { left: number; top: number } {
-  const maxLeft = Math.max(CONTEXT_MENU_MARGIN, window.innerWidth - width - CONTEXT_MENU_MARGIN)
-  const maxTop = Math.max(CONTEXT_MENU_MARGIN, window.innerHeight - height - CONTEXT_MENU_MARGIN)
-  const left = Math.min(Math.max(CONTEXT_MENU_MARGIN, x), maxLeft)
-  const preferredTop = y - height - CONTEXT_MENU_MARGIN
-  const fallbackTop = Math.min(Math.max(CONTEXT_MENU_MARGIN, y + CONTEXT_MENU_MARGIN), maxTop)
-  const top = preferredTop >= CONTEXT_MENU_MARGIN ? preferredTop : fallbackTop
-  return { left, top }
-}
-
 const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
+  const clipIds = useAgentUiStore(s => s.highlightedClipIds)
+  const subtitleIds = useAgentUiStore(s => s.highlightedSubtitleIds)
+  const highlightedClips = useMemo(() => clipIds.length ? new Set(clipIds) : null, [clipIds])
+  const highlightedSubtitles = useMemo(() => subtitleIds.length ? new Set(subtitleIds) : null, [subtitleIds])
   const { t } = usePreferences()
   const containerRef = useRef<HTMLDivElement>(null)
-  const contextMenuRef = useRef<HTMLDivElement>(null)
   const {
     clips,
     selectedTransitionId,
@@ -103,7 +95,6 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
     cutSelectedClips,
     pasteCopiedClips,
     deleteSelectedClips,
-    selectAllClips,
     removeTimelineGaps,
     addTransitionAtTime,
     showToast,
@@ -132,14 +123,23 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
     cutSelectedClips: state.cutSelectedClips,
     pasteCopiedClips: state.pasteCopiedClips,
     deleteSelectedClips: state.deleteSelectedClips,
-    selectAllClips: state.selectAllClips,
     removeTimelineGaps: state.removeTimelineGaps,
     addTransitionAtTime: state.addTransitionAtTime,
     showToast: state.showToast,
     toggleGroupLink: state.toggleGroupLink
   })))
 
-  const snap = useSnap()
+  const subtitles = useProjectStore(state => state.subtitles)
+  const selectedSubtitleId = useProjectStore(state => state.selectedSubtitleId)
+  const textTracks = useMemo(() => {
+    const tracks: Array<'captions' | 'titles'> = []
+    if (subtitles.some(cue => !cue.title)) tracks.push('captions')
+    if (subtitles.some(cue => cue.title)) tracks.push('titles')
+    return tracks
+  }, [subtitles])
+  const subtitleHeight = textTracks.length * SUBTITLE_TRACK_HEIGHT
+  const { snapEnabled, toggleSnap } = useUiStore()
+  const snap = useSnap(snapEnabled)
   const hasGaps = useMemo(() => findEmptyIntervals(clips, operationsByClip).length > 0, [clips, operationsByClip])
 
   const {
@@ -155,7 +155,6 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
 
   const [isDragging, setIsDragging] = useState(false)
   const [contextMenu, setContextMenu] = useState<{ clipId: string; x: number; y: number } | null>(null)
-  const [contextMenuPosition, setContextMenuPosition] = useState({ left: 0, top: 0 })
   const [transitionDrop, setTransitionDrop] = useState<{
     target: TransitionCut | null
     trackIndex: number | null
@@ -165,6 +164,16 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
   const [containerRect, setContainerRect] = useState<DOMRect | null>(null)
   const [scrollLeft, setScrollLeft] = useState(0)
   const [containerHeight, setContainerHeight] = useState(0)
+  const visibleCues = useMemo(() => {
+    const start = Math.max(0, (scrollLeft - 100) / pixelsPerSecond)
+    const end = (scrollLeft + (containerRect?.width || 1200) + 100) / pixelsPerSecond
+    const cues = findVisibleCues(subtitles, start, end)
+    if (selectedSubtitleId && !cues.some(cue => cue.id === selectedSubtitleId)) {
+      const selected = subtitles.find(cue => cue.id === selectedSubtitleId)
+      if (selected) cues.push(selected)
+    }
+    return cues
+  }, [subtitles, selectedSubtitleId, pixelsPerSecond, scrollLeft, containerRect?.width])
 
   const updateContainerRect = useCallback(() => {
     const el = containerRef.current
@@ -202,8 +211,8 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
 
   // Layout calculations
   const trackLayout = useMemo(
-    () => getAdaptiveTrackLayout(containerHeight, videoTrackCount, audioTrackCount),
-    [audioTrackCount, containerHeight, videoTrackCount]
+    () => getAdaptiveTrackLayout(containerHeight - subtitleHeight, videoTrackCount, audioTrackCount),
+    [audioTrackCount, containerHeight, videoTrackCount, subtitleHeight]
   )
   const { trackHeight, trackGap, groupGap, videoAreaHeight, trackAreaHeight } = trackLayout
   const trackAreaTop = RULER_HEIGHT
@@ -364,35 +373,22 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
 
   const openContextMenu = useCallback((clipId: string, x: number, y: number) => {
     setContextMenu({ clipId, x, y })
-    setContextMenuPosition(getContextMenuPosition(x, y))
   }, [])
+  const closeContextMenu = useCallback(() => setContextMenu(null), [])
 
-  useEffect(() => {
-    if (!contextMenu) return
-    const close = (event: Event): void => {
-      if (event instanceof KeyboardEvent && event.key !== 'Escape') return
-      if (event instanceof PointerEvent && contextMenuRef.current?.contains(event.target as Node)) return
-      setContextMenu(null)
+  const zoomBy = useCallback((factor: number) => {
+    // Keep the playhead where it is on screen while zooming with the buttons.
+    const el = containerRef.current
+    const time = useProjectStore.getState().currentTime
+    const before = el ? timeToX(time) - el.scrollLeft : 0
+    const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM * 0.5, zoom * factor))
+    setZoom(nextZoom)
+    if (el && zoom > 0) {
+      requestAnimationFrame(() => {
+        el.scrollLeft = Math.max(0, time * pixelsPerSecond * (nextZoom / zoom) - before)
+      })
     }
-    window.addEventListener('pointerdown', close)
-    window.addEventListener('keydown', close)
-    requestAnimationFrame(() => contextMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus())
-    return () => {
-      window.removeEventListener('pointerdown', close)
-      window.removeEventListener('keydown', close)
-    }
-  }, [contextMenu])
-
-  useLayoutEffect(() => {
-    if (!contextMenu || !contextMenuRef.current) return
-    const rect = contextMenuRef.current.getBoundingClientRect()
-    const next = getContextMenuPosition(contextMenu.x, contextMenu.y, rect.width, rect.height)
-    setContextMenuPosition((current) =>
-      Math.abs(current.left - next.left) < 0.5 && Math.abs(current.top - next.top) < 0.5
-        ? current
-        : next
-    )
-  }, [contextMenu])
+  }, [pixelsPerSecond, setZoom, timeToX, zoom])
 
   const handleWheelWithLock = useCallback(
     (e: React.WheelEvent) => {
@@ -415,57 +411,77 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
 
   if (timelineDuration <= 0) return null
 
+  const toolIcon = { size: 15, strokeWidth: 1.75 } as const
+  const menuIcon = { size: 14, strokeWidth: 1.75 } as const
+  const hasSelection = selectedClipIds.length > 0
+  const contextItems: ContextMenuItem[] = contextClip ? [
+    { id: 'split', label: t('在播放头处分割', 'Split at playhead'), icon: <Scissors aria-hidden {...menuIcon} />, shortcut: 'C', onSelect: splitClipAtPlayhead },
+    { id: 'copy', label: t('复制', 'Copy'), icon: <Copy aria-hidden {...menuIcon} />, shortcut: 'Ctrl+C', dividerBefore: true, onSelect: copySelectedClips },
+    { id: 'cut', label: t('剪切', 'Cut'), icon: <Scissors aria-hidden {...menuIcon} className="-scale-x-100" />, shortcut: 'Ctrl+X', onSelect: cutSelectedClips },
+    { id: 'paste', label: t('粘贴', 'Paste'), icon: <ClipboardPaste aria-hidden {...menuIcon} />, shortcut: 'Ctrl+V', onSelect: pasteCopiedClips },
+    { id: 'link', label: t('音画链接/取消链接', 'Link/unlink audio and video'), icon: <Link2 aria-hidden {...menuIcon} />, dividerBefore: true, disabled: (groupClipCounts.get(contextClip.groupId) || 1) < 2, onSelect: () => toggleGroupLink(contextClip.groupId) },
+    { id: 'delete', label: t('删除', 'Delete'), icon: <Trash2 aria-hidden {...menuIcon} />, shortcut: 'Del', danger: true, dividerBefore: true, onSelect: () => deleteSelectedClips() },
+    { id: 'ripple-delete', label: t('删除并关闭空隙', 'Delete and close gaps'), icon: <ListX aria-hidden {...menuIcon} />, shortcut: 'Shift+Del', danger: true, onSelect: () => deleteSelectedClips({ closeGap: true }) }
+  ] : []
+
   return (
-    <Panel className="flex h-full min-h-0 flex-col overflow-hidden bg-panel">
-      <div className="flex min-h-11 items-center gap-2 border-b border-border-subtle bg-panel px-3 py-1.5">
-        <span className="text-xs font-semibold tracking-[-0.01em] text-text-primary">{t('时间线', 'Timeline')}</span>
-        <div className="mx-1 h-4 w-px bg-border-subtle" />
-        <span className="text-[11px] text-text-muted">{t('缩放', 'Zoom')}</span>
+    <Panel className="flex h-full min-h-0 flex-col overflow-hidden">
+      <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border-subtle px-2">
+        <IconButton label={t('在播放头位置分割 (C)', 'Split at playhead (C)')} icon={<Scissors aria-hidden {...toolIcon} />} onClick={splitClipAtPlayhead} tooltipSide="bottom" />
+        <IconButton
+          label={mergeSelectionState.canMerge ? t('合并所选片段', 'Merge selected clips') : (mergeSelectionState.disabledReason || t('当前选区不可合并', 'The current selection cannot be merged'))}
+          icon={<Combine aria-hidden {...toolIcon} />}
+          disabled={!mergeSelectionState.canMerge}
+          onClick={mergeSelectedClips}
+          tooltipSide="bottom"
+        />
+        <div className="ui-divider mx-1" />
+        <IconButton label={t('删除所选 (Delete)', 'Delete selection (Delete)')} icon={<Trash2 aria-hidden {...toolIcon} />} disabled={!hasSelection} onClick={() => deleteSelectedClips()} tooltipSide="bottom" />
+        <IconButton label={t('删除并关闭空隙 (Shift+Delete)', 'Delete and close gaps (Shift+Delete)')} icon={<ListX aria-hidden {...toolIcon} />} disabled={!hasSelection} onClick={() => deleteSelectedClips({ closeGap: true })} tooltipSide="bottom" />
+        <IconButton label={t('消除全部空隙', 'Close all gaps')} icon={<FoldHorizontal aria-hidden {...toolIcon} />} disabled={!hasGaps} onClick={removeTimelineGaps} tooltipSide="bottom" />
+        <div className="ui-divider mx-1" />
+        <IconButton
+          label={snapEnabled ? t('吸附已开启 (S)', 'Snapping on (S)') : t('吸附已关闭 (S)', 'Snapping off (S)')}
+          icon={<Magnet aria-hidden {...toolIcon} />}
+          active={snapEnabled}
+          onClick={toggleSnap}
+          tooltipSide="bottom"
+        />
+        <div className="flex-1" />
+        {selectedClipTrimInfo && (
+          <span className="mr-1 hidden font-mono text-[10px] tabular-nums text-text-muted xl:inline">
+            {t(`入点 ${formatTime(selectedClipTrimInfo.trimStart)} · 出点 ${formatTime(selectedClipTrimInfo.trimEnd)}`, `In ${formatTime(selectedClipTrimInfo.trimStart)} · Out ${formatTime(selectedClipTrimInfo.trimEnd)}`)}
+          </span>
+        )}
+        {selectedTimelineTransition && (
+          <Badge tone="accent" className="mr-1">
+            {t('转场已选中', 'Transition selected')}
+          </Badge>
+        )}
+        <IconButton label={t('缩小时间线', 'Zoom out')} icon={<ZoomOut aria-hidden {...toolIcon} />} size="sm" onClick={() => zoomBy(1 / ZOOM_STEP)} tooltipSide="bottom" />
         <input
           aria-label={t('时间线缩放', 'Timeline zoom')}
+          title={t('时间线缩放（Ctrl+滚轮）', 'Timeline zoom (Ctrl+wheel)')}
           type="range"
           min={MIN_ZOOM * 0.5}
           max={MAX_ZOOM}
           step={0.1}
           value={zoom}
           onChange={(event) => setZoom(parseFloat(event.target.value))}
-          className="w-20 accent-accent"
+          className="w-20"
+          style={{ '--fill': `${((zoom - MIN_ZOOM * 0.5) / (MAX_ZOOM - MIN_ZOOM * 0.5)) * 100}%` } as React.CSSProperties}
         />
-        <Button onClick={zoomToFit} size="sm" leadingIcon={<ScanLine aria-hidden size={13} strokeWidth={1.75} />} title={t('适配全部片段', 'Fit all clips')}>{t('适配', 'Fit')}</Button>
-        <Menu label={t('编辑', 'Edit')} items={[
-          { id: 'select-all', label: t('全选片段', 'Select all clips'), shortcut: 'Ctrl+A', onSelect: selectAllClips },
-          { id: 'ripple-delete', label: t('删除并关闭空隙', 'Delete and close gaps'), shortcut: 'Shift+Delete', disabled: selectedClipIds.length === 0, onSelect: () => deleteSelectedClips({ closeGap: true }) },
-          { id: 'close-gaps', label: t('消除全部空隙', 'Close all gaps'), disabled: !hasGaps, onSelect: removeTimelineGaps }
-        ]} />
-        <div className="mx-1 h-4 w-px bg-border-subtle" />
-        <Button onClick={splitClipAtPlayhead} size="sm" leadingIcon={<Scissors aria-hidden size={13} strokeWidth={1.75} />} title={t('在播放头位置分割 (C)', 'Split at playhead (C)')}>{t('分割', 'Split')}</Button>
-        <Button
-          onClick={mergeSelectedClips}
-          disabled={!mergeSelectionState.canMerge}
-          size="sm"
-          variant={mergeSelectionState.canMerge ? 'primary' : 'secondary'}
-          leadingIcon={<Combine aria-hidden size={13} strokeWidth={1.75} />}
-          title={mergeSelectionState.canMerge ? t('合并所选片段', 'Merge selected clips') : (mergeSelectionState.disabledReason || t('当前选区不可合并', 'The current selection cannot be merged'))}
-        >
-          {t('合并', 'Merge')}
-        </Button>
-        <div className="flex-1" />
-        {selectedClipTrimInfo && (
-          <span className="hidden font-mono text-[10px] tabular-nums text-text-muted xl:inline">
-            {t(`入点 ${formatTime(selectedClipTrimInfo.trimStart)} · 出点 ${formatTime(selectedClipTrimInfo.trimEnd)}`, `In ${formatTime(selectedClipTrimInfo.trimStart)} · Out ${formatTime(selectedClipTrimInfo.trimEnd)}`)}
-          </span>
-        )}
-        {selectedTimelineTransition && (
-          <Badge className="border-accent/55 bg-accent/15 text-accent-soft">
-            {t('转场已选中', 'Transition selected')}
-          </Badge>
-        )}
+        <IconButton label={t('放大时间线', 'Zoom in')} icon={<ZoomIn aria-hidden {...toolIcon} />} size="sm" onClick={() => zoomBy(ZOOM_STEP)} tooltipSide="bottom" />
+        <Button onClick={zoomToFit} size="sm" variant="ghost" leadingIcon={<ScanLine aria-hidden size={13} strokeWidth={1.75} />} title={t('适配全部片段', 'Fit all clips')}>{t('适配', 'Fit')}</Button>
+        <div className="ui-divider mx-1" />
         <CurrentTimeBadge />
       </div>
       {/* Main area: header + scrollable tracks */}
       <div className="flex flex-1 min-h-0">
         {/* Left: Track headers */}
         <TimelineTrackHeader
+          hasSubtitles={textTracks.includes('captions')}
+          hasTitles={textTracks.includes('titles')}
           videoTrackCount={videoTrackCount}
           audioTrackCount={audioTrackCount}
           addVideoTrack={addVideoTrack}
@@ -496,7 +512,7 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
           {transitionDrop && (
             <div
               data-transition-drop-hint
-              className="pointer-events-none absolute top-2 z-50 rounded-full border border-border-subtle bg-panel/95 px-3.5 py-1.5 text-[13px] font-semibold leading-5 shadow-lg"
+              className="ui-material pointer-events-none absolute top-2 z-50 rounded-full px-3.5 py-1.5 text-[13px] font-semibold leading-5"
               style={{ left: scrollLeft + 12 }}
             >
               <span className={transitionDrop.target ? 'text-accent-soft' : 'text-text-muted'}>
@@ -535,8 +551,7 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
               {Array.from({ length: videoTrackCount }).map((_, i) => (
                 <div
                   key={`vbg-${i}`}
-                  className={`absolute left-0 right-0 rounded-sm border border-surface-border/20
-                    ${i % 2 === 0 ? 'bg-surface/30' : 'bg-surface/50'}`}
+                  className="pointer-events-none absolute left-0 right-0 rounded-xs bg-panel-muted/45"
                   style={{
                     top: i * (trackHeight + trackGap),
                     height: trackHeight
@@ -548,8 +563,7 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
               {Array.from({ length: audioTrackCount }).map((_, i) => (
                 <div
                   key={`abg-${i}`}
-                  className={`absolute left-0 right-0 rounded-sm border border-surface-border/20
-                    ${i % 2 === 0 ? 'bg-surface/30' : 'bg-surface/50'}`}
+                  className="pointer-events-none absolute left-0 right-0 rounded-xs bg-panel-muted/45"
                   style={{
                     top: videoAreaHeight + groupGap + i * (trackHeight + trackGap),
                     height: trackHeight
@@ -557,11 +571,6 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
                 />
               ))}
 
-              {/* Group separator line */}
-              <div
-                className="absolute left-0 right-0 h-px bg-surface-border/40"
-                style={{ top: videoAreaHeight + groupGap / 2 }}
-              />
             </div>
 
             {transitionDrop && eligibleTransitionCuts.map((cut) => {
@@ -593,6 +602,15 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
               )
             })}
 
+            {textTracks.map((kind, i) => (
+              <div key={kind} data-text-track={kind} className="absolute left-0 right-0 border-t border-border-subtle bg-panel-muted/45"
+                style={{ top: trackAreaTop + trackAreaHeight + i * SUBTITLE_TRACK_HEIGHT, height: SUBTITLE_TRACK_HEIGHT }} onClick={handleBackgroundClick}>
+                {visibleCues.filter(cue => Boolean(cue.title) === (kind === 'titles')).map(cue =>
+                  <TimelineSubtitleBlock key={cue.id} cue={cue} pixelsPerSecond={pixelsPerSecond} selected={selectedSubtitleId === cue.id}
+                    agentHighlighted={highlightedSubtitles?.has(cue.id) ?? false} />)}
+              </div>
+            ))}
+
             {/* Video clips */}
             {videoClips.map((clip) => (
               <TimelineClipBlock
@@ -604,6 +622,7 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
                 snap={snap}
                 containerRect={containerRect}
                 trackType="video"
+                agentHighlighted={highlightedClips?.has(clip.id) ?? false}
                 trackCount={videoTrackCount}
                 baseTrackTop={trackAreaTop}
                 trackHeight={trackHeight}
@@ -629,6 +648,7 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
                 snap={snap}
                 containerRect={containerRect}
                 trackType="audio"
+                agentHighlighted={highlightedClips?.has(clip.id) ?? false}
                 trackCount={audioTrackCount}
                 baseTrackTop={audioTrackTop}
                 trackHeight={trackHeight}
@@ -688,19 +708,20 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
                 className="absolute top-0 w-px pointer-events-none z-20"
                 style={{
                   left: timeToX(snap.snapLineTime),
-                  height: RULER_HEIGHT + trackAreaHeight,
-                  background: '#facc15',
-                  boxShadow: '0 0 6px rgba(250,204,21,0.5)'
+                  height: RULER_HEIGHT + trackAreaHeight + subtitleHeight,
+                  background: 'rgb(var(--accent-soft))',
+                  boxShadow: '0 0 8px rgb(var(--accent) / 0.7)'
                 }}
               />
             )}
 
             {/* Playhead */}
+            <TimelineAgentCursor timeToX={timeToX} />
             <TimelinePlayhead
               timeToX={timeToX}
               xToTime={xToTime}
               seekTo={seekTo}
-              trackAreaHeight={trackAreaHeight}
+              trackAreaHeight={trackAreaHeight + subtitleHeight}
               containerRef={containerRef}
               scrollLeft={scrollLeft}
               containerRect={containerRect}
@@ -710,50 +731,7 @@ const Timeline: React.FC<TimelineProps> = ({ seekTo }) => {
       </div>
 
       {contextMenu && contextClip && (
-        <div
-          ref={contextMenuRef}
-          role="menu"
-          className="ui-material fixed z-50 max-h-[min(80vh,280px)] min-w-[180px] overflow-y-auto rounded-md p-1.5"
-          style={{ left: contextMenuPosition.left, top: contextMenuPosition.top }}
-          onClick={(e) => e.stopPropagation()}
-          onContextMenu={(e) => e.preventDefault()}
-        >
-          {[
-            { label: t('在播放头处分割', 'Split at playhead'), action: splitClipAtPlayhead },
-            { label: t('复制', 'Copy'), action: copySelectedClips },
-            { label: t('剪切', 'Cut'), action: cutSelectedClips },
-            { label: t('粘贴', 'Paste'), action: pasteCopiedClips },
-            { label: t('删除', 'Delete'), action: deleteSelectedClips },
-            { label: t('删除并关闭空隙', 'Delete and close gaps'), action: () => deleteSelectedClips({ closeGap: true }) },
-            {
-              label: contextClip.groupId && t('音画链接/取消链接', 'Link/unlink audio and video'),
-              action: () => toggleGroupLink(contextClip.groupId)
-            }
-          ].map((item, index) => (
-            <button
-              key={`${item.label}-${index}`}
-              role="menuitem"
-              className="block min-h-8 w-full rounded-sm px-3 py-1.5 text-left text-xs text-text-secondary outline-none hover:bg-panel-hover hover:text-text-primary focus-visible:bg-panel-hover focus-visible:text-text-primary"
-              onClick={() => {
-                item.action()
-                setContextMenu(null)
-              }}
-              onKeyDown={(event) => {
-                const buttons = Array.from(contextMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])
-                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                  event.preventDefault()
-                  buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus()
-                }
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  setContextMenu(null)
-                }
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+        <ContextMenu x={contextMenu.x} y={contextMenu.y} items={contextItems} onClose={closeContextMenu} />
       )}
     </Panel>
   )

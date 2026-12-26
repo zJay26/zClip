@@ -90,12 +90,12 @@ export async function getTimelinePreviews(
       const frames = Math.max(4, Math.min(options.video.frames, 20))
       const duration = Math.max(0.2, mediaInfo.duration || 0.2)
       const fps = Math.min(frames / duration, 2)
-      const filter = [
-        `fps=${fps.toFixed(4)}`,
-        `scale=-1:${options.video.height}:flags=lanczos`,
-        `tile=${frames}x1`
-      ].join(',')
-      const args = ['-y', '-i', filePath, '-vf', filter, '-frames:v', '1', videoPath]
+      // Decode and downsample a still only once, then repeat the thumbnail.
+      const filter = mediaInfo.isImage
+        ? `scale=384:${options.video.height}:force_original_aspect_ratio=decrease:flags=lanczos,loop=loop=${frames - 1}:size=1,tile=${frames}x1`
+        : `fps=${fps.toFixed(4)},scale=-1:${options.video.height}:flags=lanczos,tile=${frames}x1`
+      const args = ['-y', ...(mediaInfo.isImage ? ['-f', 'image2', '-pattern_type', 'none'] : []),
+        '-i', filePath, '-vf', filter, '-frames:v', '1', videoPath]
       await ensurePreviewFile(videoPath, args)
     }
     await touchCacheFile(videoPath)

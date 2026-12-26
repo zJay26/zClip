@@ -4,6 +4,7 @@
 // ============================================================
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link2, Unlink2 } from 'lucide-react'
 import { useProjectStore } from '../../stores/project-store'
 import { useShallow } from 'zustand/react/shallow'
 import { formatTime, clamp, toMediaUrl } from '../../lib/utils'
@@ -37,6 +38,7 @@ interface TimelineClipBlockProps {
   onClipContextMenu?: (clipId: string, x: number, y: number) => void
   clipOperations: MediaOperation[]
   isSelected: boolean
+  agentHighlighted?: boolean
   isPrimary: boolean
   isLinked: boolean
   groupClipCount: number
@@ -66,6 +68,7 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
   onClipContextMenu,
   clipOperations,
   isSelected,
+  agentHighlighted,
   isPrimary,
   isLinked,
   groupClipCount
@@ -112,27 +115,14 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
   // Colors
   const isVideo = trackType === 'video'
   const showLinkToggle = groupClipCount > 1 && trackHeight >= 24
-  const bgNormal = isVideo
-    ? 'bg-timeline-video/15'
-    : 'bg-timeline-audio/15'
-  const bgSelected = isVideo
-    ? 'bg-timeline-video/45'
-    : 'bg-timeline-audio/42'
-  const borderNormal = isVideo
-    ? 'border-timeline-video/30'
-    : 'border-timeline-audio/30'
-  const borderSelected = isVideo
-    ? 'border-timeline-video'
-    : 'border-timeline-audio'
-  const selectionShadow = !isSelected
-    ? ''
+  const tone = isVideo ? 'timeline-video' : 'timeline-audio'
+  // Ring instead of border so selection never changes the clip's box size.
+  const outline = !isSelected
+    ? (isVideo ? 'ring-1 ring-inset ring-timeline-video/35' : 'ring-1 ring-inset ring-timeline-audio/35')
     : isPrimary
-      ? 'shadow-[0_0_0_2px_rgb(var(--accent-soft)/0.92),0_0_0_4px_rgb(var(--accent)/0.24),0_10px_24px_rgb(0_0_0/0.34)]'
-      : isVideo
-        ? 'shadow-[0_0_0_1px_rgb(var(--timeline-video)/0.72),0_8px_18px_rgb(0_0_0/0.25)]'
-        : 'shadow-[0_0_0_1px_rgb(var(--timeline-audio)/0.72),0_8px_18px_rgb(0_0_0/0.25)]'
-  const textColor = isSelected ? 'text-text-primary' : 'text-text-secondary'
-
+      ? 'ring-2 ring-inset ring-white shadow-[0_0_0_1px_rgb(var(--accent)),0_0_14px_rgb(var(--accent)/0.55)]'
+      : (isVideo ? 'ring-2 ring-inset ring-timeline-video' : 'ring-2 ring-inset ring-timeline-audio')
+  const textColor = isSelected ? 'text-white' : 'text-white/85'
 
   const formatRate = (rate: number): string => {
     const str = rate.toFixed(2).replace(/\.?0+$/, '')
@@ -414,13 +404,11 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
         `${isVideo ? '视频' : '音频'}片段 ${fileName}，时长 ${formatTime(visibleDuration)}`,
         `${isVideo ? 'Video' : 'Audio'} clip ${fileName}, duration ${formatTime(visibleDuration)}`
       )}
-      className={`absolute overflow-hidden rounded-sm select-none outline-none focus-visible:ring-2 focus-visible:ring-accent
-        ${isSelected ? 'border-2' : 'border'}
-        ${isSelected ? bgSelected : bgNormal}
-        ${isSelected ? borderSelected : borderNormal}
-        ${selectionShadow}
-        ${dragMode === 'move' && dragThresholdPassedRef.current ? '-translate-y-0.5 scale-[1.01] opacity-90 shadow-floating' : ''}
-        will-change-transform transition-[transform,box-shadow,opacity] duration-fast
+      data-tone={tone}
+      className={`timeline-clip absolute overflow-hidden rounded-[7px] select-none outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent
+        ${agentHighlighted ? 'ring-2 ring-accent/80' : outline}
+        ${dragMode === 'move' && dragThresholdPassedRef.current ? '-translate-y-0.5 opacity-90 shadow-floating' : ''}
+        will-change-transform transition-[transform,box-shadow,opacity] duration-fast hover:brightness-110
       `}
       style={{
         top: trackTopY,
@@ -446,7 +434,7 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
       {/* Preview layer */}
       {isVideo && previewUrls.video && (
         <div
-          className="absolute inset-0 opacity-60 pointer-events-none"
+          className={`absolute inset-0 pointer-events-none ${isSelected ? 'opacity-80' : 'opacity-60'}`}
           style={{
             backgroundImage: `url("${previewUrls.video}")`,
             backgroundRepeat: 'no-repeat',
@@ -464,6 +452,8 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
           }}
         />
       )}
+      {/* Scrim keeps the title readable over thumbnails and waveforms. */}
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-[62%] bg-gradient-to-b from-black/45 to-transparent" />
       {/* Drag origin ghost */}
       {dragMode === 'move' && dragOriginTime !== null && (
         <div
@@ -480,66 +470,55 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
           type="button"
           aria-pressed={isLinked}
           aria-label={isLinked ? t('取消链接', 'Unlink') : t('链接音画', 'Link audio and video')}
-          className={`absolute left-1 top-1 z-20 rounded px-1 py-[1px] text-[9px] font-semibold pointer-events-auto
+          className={`absolute left-1.5 top-1 z-20 flex h-[18px] w-[18px] items-center justify-center rounded-[5px] pointer-events-auto outline-none focus-visible:ring-2 focus-visible:ring-white
                      ${isLinked
-                       ? 'bg-accent/28 text-white ring-1 ring-inset ring-accent-soft/55 hover:bg-accent/42'
-                       : 'bg-black/45 text-white/80 ring-1 ring-inset ring-white/20 hover:bg-black/65 hover:text-white'}`}
-          title={isLinked ? t('取消链接', 'Unlink') : t('链接音画', 'Link audio and video')}
+                       ? 'bg-black/35 text-white hover:bg-black/55'
+                       : 'bg-warning/90 text-black hover:bg-warning'}`}
+          title={isLinked ? t('音画已链接，点击取消链接', 'Audio and video are linked; click to unlink') : t('音画未链接，点击链接', 'Audio and video are unlinked; click to link')}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation()
             toggleGroupLink(clip.groupId)
           }}
         >
-          {isLinked ? 'LINKED' : 'UNLINKED'}
+          {isLinked ? <Link2 aria-hidden size={11} strokeWidth={2.2} /> : <Unlink2 aria-hidden size={11} strokeWidth={2.2} />}
         </button>
       )}
       {/* Left trim handle */}
       <div
-        className="absolute left-0 top-0 bottom-0 z-10 cursor-ew-resize group"
+        className="absolute left-0 top-0 bottom-0 z-10 flex cursor-ew-resize items-center justify-start pl-[2px] group"
         style={{ width: HANDLE_WIDTH }}
         onPointerDown={(e) => handleTrimStart(e, 'trim-start')}
       >
-        <div className="absolute inset-y-0 left-0 w-[3px] rounded-l-sm
-          bg-white/10 group-hover:bg-white/40 transition-colors" />
-        {/* Grip lines */}
-        <div className="absolute inset-y-0 left-0 w-[3px] flex flex-col items-center justify-center gap-[3px] opacity-0 group-hover:opacity-100 transition-opacity">
-          <div className="w-[1px] h-2 bg-white/60 rounded" />
-          <div className="w-[1px] h-2 bg-white/60 rounded" />
-        </div>
+        <div className={`w-[3px] rounded-full bg-white transition-opacity ${isSelected ? 'h-[55%] opacity-80' : 'h-[45%] opacity-0'} group-hover:opacity-100`} />
       </div>
 
       {/* Right trim handle */}
       <div
-        className="absolute right-0 top-0 bottom-0 z-10 cursor-ew-resize group"
+        className="absolute right-0 top-0 bottom-0 z-10 flex cursor-ew-resize items-center justify-end pr-[2px] group"
         style={{ width: HANDLE_WIDTH }}
         onPointerDown={(e) => handleTrimStart(e, 'trim-end')}
       >
-        <div className="absolute inset-y-0 right-0 w-[3px] rounded-r-sm
-          bg-white/10 group-hover:bg-white/40 transition-colors" />
-        <div className="absolute inset-y-0 right-0 w-[3px] flex flex-col items-center justify-center gap-[3px] opacity-0 group-hover:opacity-100 transition-opacity">
-          <div className="w-[1px] h-2 bg-white/60 rounded" />
-          <div className="w-[1px] h-2 bg-white/60 rounded" />
-        </div>
+        <div className={`w-[3px] rounded-full bg-white transition-opacity ${isSelected ? 'h-[55%] opacity-80' : 'h-[45%] opacity-0'} group-hover:opacity-100`} />
       </div>
 
       {/* Clip content */}
       <div
-        className="flex h-full items-center overflow-hidden pointer-events-none"
+        className={`relative flex h-full overflow-hidden pointer-events-none ${trackHeight >= 34 ? 'items-start pt-1' : 'items-center'}`}
         style={{
-          paddingLeft: showLinkToggle ? 52 : trackHeight < 18 ? 5 : 10,
+          paddingLeft: showLinkToggle ? 29 : trackHeight < 18 ? 5 : 10,
           paddingRight: trackHeight < 18 ? 5 : 10
         }}
       >
         <div className="flex flex-col min-w-0">
           <span
-            className={`truncate font-medium leading-none ${textColor}`}
-            style={{ fontSize: Math.max(6, Math.min(11, trackHeight * 0.36)) }}
+            className={`truncate font-medium ${textColor}`}
+            style={{ fontSize: Math.max(6, Math.min(11, trackHeight * 0.36)), lineHeight: trackHeight >= 34 ? '18px' : 1, textShadow: '0 1px 2px rgb(0 0 0 / 0.55)' }}
           >
             {fileName}
           </span>
           {trackHeight >= 28 && (
-            <span className="truncate font-mono text-[9px] leading-tight text-text-muted/70">
+            <span className="truncate font-mono text-[9px] leading-tight tabular-nums text-white/60" style={{ textShadow: '0 1px 2px rgb(0 0 0 / 0.55)' }}>
               {formatTime(visibleDuration)}
             </span>
           )}
@@ -548,7 +527,7 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
 
       {/* Drag delta badge */}
       {dragMode === 'move' && trackHeight >= 22 && (
-        <div className="absolute left-1 bottom-1 z-20 px-1 py-[1px] rounded bg-black/40 text-white/80 text-[9px] pointer-events-none">
+        <div className="absolute left-1.5 bottom-1 z-20 rounded-[4px] bg-black/55 px-1 py-[1px] font-mono text-[9px] tabular-nums text-white pointer-events-none">
           {dragDelta >= 0 ? '+' : ''}
           {formatTime(Math.abs(dragDelta))}
         </div>
@@ -556,11 +535,11 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
 
       {/* Operation badges */}
       {badges.length > 0 && trackHeight >= 24 && (
-        <div className="absolute right-1 top-1 z-20 flex gap-1 pointer-events-none">
+        <div className="absolute right-1.5 top-1 z-20 flex gap-1 pointer-events-none">
           {badges.map((badge) => (
             <span
               key={badge}
-              className="px-1 py-[1px] rounded bg-black/40 text-white/80 text-[9px]"
+              className="rounded-[4px] bg-black/45 px-1 py-[1px] text-[9px] text-white/90"
             >
               {badge}
             </span>
@@ -568,21 +547,6 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
         </div>
       )}
 
-      {/* Top highlight line */}
-      <div className={`absolute top-0 left-0 right-0 h-[2px] ${
-        isVideo
-          ? isSelected ? 'bg-indigo-200/95' : 'bg-indigo-400/40'
-          : isSelected ? 'bg-emerald-200/95' : 'bg-emerald-400/40'
-      }`} />
-
-      {isPrimary && clipWidth >= 24 && trackHeight >= 18 && (
-        <div aria-hidden className="pointer-events-none absolute inset-0 z-30">
-          <span className="absolute left-0 top-0 h-2 w-2 border-l-2 border-t-2 border-text-primary" />
-          <span className="absolute right-0 top-0 h-2 w-2 border-r-2 border-t-2 border-text-primary" />
-          <span className="absolute bottom-0 left-0 h-2 w-2 border-b-2 border-l-2 border-text-primary" />
-          <span className="absolute bottom-0 right-0 h-2 w-2 border-b-2 border-r-2 border-text-primary" />
-        </div>
-      )}
     </div>
   )
 }

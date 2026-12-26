@@ -24,7 +24,7 @@ function SegmentedControl<T extends string>({ value, options, onChange, label, c
     <div
       role="tablist"
       aria-label={label}
-      className={cx('grid rounded-md border border-border-subtle bg-bg-base/55 p-1', className)}
+      className={cx('grid rounded-md bg-panel-muted p-1', className)}
       style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
     >
       {options.map((option, index) => {
@@ -37,7 +37,7 @@ function SegmentedControl<T extends string>({ value, options, onChange, label, c
             aria-selected={selected}
             aria-controls={`${id}-panel-${option.value}`}
             tabIndex={selected ? 0 : -1}
-            className="relative flex min-h-8 items-center justify-center gap-1.5 rounded-sm px-2 text-xs font-medium text-text-secondary outline-none transition-colors hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent"
+            className="relative flex min-h-8 items-center justify-center gap-1.5 rounded-sm px-2 text-xs font-medium text-text-muted outline-none transition-colors hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent"
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => {
               let nextIndex = index
@@ -55,7 +55,7 @@ function SegmentedControl<T extends string>({ value, options, onChange, label, c
             {selected && (
               <motion.span
                 layoutId={`${id}-active`}
-                className="absolute inset-0 rounded-sm border border-border bg-panel-hover shadow-panel"
+                className="absolute inset-0 rounded-sm bg-panel shadow-[0_1px_3px_rgb(0_0_0/0.22),0_0_0_1px_var(--hairline)]"
                 transition={{ type: 'spring', bounce: 0, duration: 0.32 }}
               />
             )}

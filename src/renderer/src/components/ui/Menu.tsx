@@ -13,6 +13,9 @@ export interface MenuItem {
   disabled?: boolean
   checked?: boolean
   dividerBefore?: boolean
+  danger?: boolean
+  /** Secondary line shown under the label, e.g. a file path. */
+  hint?: React.ReactNode
 }
 
 interface MenuProps {
@@ -21,9 +24,11 @@ interface MenuProps {
   leadingIcon?: React.ReactNode
   className?: string
   align?: 'start' | 'end'
+  /** Accessible name when the visible label is not descriptive enough. */
+  ariaLabel?: string
 }
 
-const Menu: React.FC<MenuProps> = ({ label, items, leadingIcon, className, align = 'start' }) => {
+const Menu: React.FC<MenuProps> = ({ label, items, leadingIcon, className, align = 'start', ariaLabel }) => {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -68,6 +73,7 @@ const Menu: React.FC<MenuProps> = ({ label, items, leadingIcon, className, align
         leadingIcon={leadingIcon}
         trailingIcon={<ChevronDown aria-hidden size={13} strokeWidth={1.75} />}
         aria-haspopup="menu"
+        aria-label={ariaLabel}
         aria-expanded={open}
         onClick={() => setOpen((current) => !current)}
         onKeyDown={(event) => {
@@ -89,7 +95,7 @@ const Menu: React.FC<MenuProps> = ({ label, items, leadingIcon, className, align
             exit={{ opacity: 0, scale: 0.98, y: -2 }}
             transition={{ type: 'spring', bounce: 0, duration: 0.28 }}
             className={cx(
-              'ui-material absolute top-[calc(100%+7px)] z-[80] min-w-56 overflow-hidden rounded-md p-1.5',
+              'ui-material app-no-drag absolute top-[calc(100%+7px)] z-[80] max-h-[70vh] min-w-60 max-w-80 overflow-y-auto rounded-md p-1.5',
               align === 'end' ? 'right-0 origin-top-right' : 'left-0 origin-top-left'
             )}
           >
@@ -101,7 +107,12 @@ const Menu: React.FC<MenuProps> = ({ label, items, leadingIcon, className, align
                   type="button"
                   role="menuitem"
                   disabled={item.disabled}
-                  className="flex min-h-8 w-full items-center gap-2 rounded-sm px-2.5 text-left text-xs text-text-secondary outline-none hover:bg-panel-hover hover:text-text-primary focus-visible:bg-panel-hover focus-visible:text-text-primary disabled:opacity-40"
+                  className={cx(
+                    'flex min-h-8 w-full items-center gap-2 rounded-xs px-2.5 py-1 text-left text-xs outline-none disabled:opacity-40',
+                    item.danger
+                      ? 'text-danger hover:bg-danger/10 focus-visible:bg-danger/10'
+                      : 'text-text-secondary hover:bg-panel-hover hover:text-text-primary focus-visible:bg-panel-hover focus-visible:text-text-primary'
+                  )}
                   onClick={() => {
                     item.onSelect()
                     setOpen(false)
@@ -121,8 +132,11 @@ const Menu: React.FC<MenuProps> = ({ label, items, leadingIcon, className, align
                   <span className="flex w-4 shrink-0 items-center justify-center">
                     {item.checked ? <Check aria-hidden size={14} /> : item.icon}
                   </span>
-                  <span className="flex-1 truncate">{item.label}</span>
-                  {item.shortcut && <span className="font-mono text-[10px] text-text-muted">{item.shortcut}</span>}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{item.label}</span>
+                    {item.hint && <span className="block truncate text-[10px] text-text-muted">{item.hint}</span>}
+                  </span>
+                  {item.shortcut && <span className="shrink-0 font-mono text-[10px] text-text-muted">{item.shortcut}</span>}
                 </button>
               </React.Fragment>
             ))}

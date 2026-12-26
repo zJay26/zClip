@@ -15,7 +15,8 @@ describe('project defaults', () => {
       'volume',
       'pitch',
       'transform',
-      'fade'
+      'fade',
+      'privacy'
     ])
 
     const transform = operations.find((op) => op.type === 'transform')?.params as TransformParams
@@ -32,6 +33,10 @@ describe('project defaults', () => {
 
     const fade = operations.find((op) => op.type === 'fade')?.params as FadeParams
     expect(fade).toEqual({ fadeIn: 0, fadeOut: 0 })
+    expect(operations.find((op) => op.type === 'privacy')).toMatchObject({
+      enabled: false,
+      params: { mode: 'mosaic', x: 25, y: 25, width: 50, height: 50, strength: 50 }
+    })
   })
 
   test('uses a source-based canvas by default', () => {
@@ -60,6 +65,8 @@ describe('project defaults', () => {
     }
 
     expect(buildProjectData(state as never)).toMatchObject({
+      schemaVersion: 2,
+      minReaderVersion: 2,
       transitions: [],
       audioFades: []
     })

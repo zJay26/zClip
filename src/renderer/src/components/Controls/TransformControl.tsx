@@ -1,9 +1,10 @@
 import React from 'react'
+import { FlipHorizontal2, FlipVertical2, RotateCcw } from 'lucide-react'
 import { useProjectStore } from '../../stores/project-store'
 import { useShallow } from 'zustand/react/shallow'
 import type { TransformParams } from '../../../../shared/types'
 import ParamSlider from '../common/ParamSlider'
-import { Button } from '../ui'
+import { Button, ToggleGroup } from '../ui'
 import { usePreferences } from '../../contexts/preferences'
 
 const DEFAULT_TRANSFORM: TransformParams = {
@@ -35,26 +36,21 @@ const TransformControl: React.FC = () => {
     ...DEFAULT_TRANSFORM,
     ...(transformOp?.params as Partial<TransformParams> | undefined)
   }
+  const changed = (Object.keys(DEFAULT_TRANSFORM) as Array<keyof TransformParams>)
+    .some((key) => params[key] !== DEFAULT_TRANSFORM[key])
 
   return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-3 gap-1">
-        {[
-          { value: 'contain' as const, label: t('适应', 'Fit') },
-          { value: 'cover' as const, label: t('裁满', 'Fill') },
-          { value: 'stretch' as const, label: t('拉伸', 'Stretch') }
-        ].map((item) => (
-          <Button
-            key={item.value}
-            size="sm"
-            variant={params.fit === item.value ? 'primary' : 'secondary'}
-            className="!px-1 !py-1 text-[10px]"
-            onClick={() => setTransform({ fit: item.value })}
-          >
-            {item.label}
-          </Button>
-        ))}
-      </div>
+    <div className="space-y-3.5">
+      <ToggleGroup<TransformParams['fit']>
+        label={t('画面适配方式', 'Frame fit')}
+        value={params.fit}
+        onChange={(fit) => setTransform({ fit })}
+        options={[
+          { value: 'contain', label: t('适应', 'Fit') },
+          { value: 'cover', label: t('裁满', 'Fill') },
+          { value: 'stretch', label: t('拉伸', 'Stretch') }
+        ]}
+      />
 
       <ParamSlider
         label={t('缩放', 'Scale')}
@@ -63,6 +59,7 @@ const TransformControl: React.FC = () => {
         max={4}
         step={0.01}
         unit="x"
+        defaultValue={DEFAULT_TRANSFORM.scale}
         onChange={(scale, options) => setTransform({ scale }, options)}
         formatValue={(v) => v.toFixed(2)}
       />
@@ -73,6 +70,7 @@ const TransformControl: React.FC = () => {
         max={2000}
         step={1}
         unit="px"
+        defaultValue={DEFAULT_TRANSFORM.x}
         onChange={(x, options) => setTransform({ x }, options)}
         formatValue={(v) => `${Math.round(v)}`}
       />
@@ -83,6 +81,7 @@ const TransformControl: React.FC = () => {
         max={2000}
         step={1}
         unit="px"
+        defaultValue={DEFAULT_TRANSFORM.y}
         onChange={(y, options) => setTransform({ y }, options)}
         formatValue={(v) => `${Math.round(v)}`}
       />
@@ -93,41 +92,55 @@ const TransformControl: React.FC = () => {
         max={100}
         step={1}
         unit="%"
+        defaultValue={DEFAULT_TRANSFORM.opacity}
         onChange={(opacity, options) => setTransform({ opacity }, options)}
         formatValue={(v) => `${Math.round(v)}`}
       />
 
-      <div className="grid grid-cols-4 gap-1">
-        {[0, 90, 180, 270].map((rotation) => (
+      <div>
+        <span className="ui-label mb-1.5 block">{t('旋转与翻转', 'Rotate & flip')}</span>
+        <div className="flex gap-1.5">
+          <ToggleGroup<TransformParams['rotation']>
+            label={t('旋转', 'Rotation')}
+            className="flex-1"
+            value={params.rotation}
+            onChange={(rotation) => setTransform({ rotation })}
+            options={([0, 90, 180, 270] as const).map((rotation) => ({ value: rotation, label: `${rotation}°` }))}
+          />
           <Button
-            key={rotation}
             size="sm"
-            variant={params.rotation === rotation ? 'primary' : 'secondary'}
-            className="!px-1 !py-1 text-[10px]"
-            onClick={() => setTransform({ rotation: rotation as TransformParams['rotation'] })}
+            active={params.flipX}
+            className="w-8 px-0"
+            aria-label={t('水平翻转', 'Flip horizontal')}
+            title={t('水平翻转', 'Flip horizontal')}
+            onClick={() => setTransform({ flipX: !params.flipX })}
           >
-            {rotation}°
+            <FlipHorizontal2 aria-hidden size={14} strokeWidth={1.75} />
           </Button>
-        ))}
+          <Button
+            size="sm"
+            active={params.flipY}
+            className="w-8 px-0"
+            aria-label={t('垂直翻转', 'Flip vertical')}
+            title={t('垂直翻转', 'Flip vertical')}
+            onClick={() => setTransform({ flipY: !params.flipY })}
+          >
+            <FlipVertical2 aria-hidden size={14} strokeWidth={1.75} />
+          </Button>
+        </div>
       </div>
-      <div className="grid grid-cols-2 gap-1">
+
+      {changed && (
         <Button
           size="sm"
-          variant={params.flipX ? 'primary' : 'secondary'}
-          className="!px-1 !py-1 text-[10px]"
-          onClick={() => setTransform({ flipX: !params.flipX })}
+          variant="ghost"
+          className="w-full"
+          leadingIcon={<RotateCcw aria-hidden size={13} strokeWidth={1.75} />}
+          onClick={() => setTransform({ ...DEFAULT_TRANSFORM })}
         >
-          {t('水平翻转', 'Flip horizontal')}
+          {t('重置构图', 'Reset framing')}
         </Button>
-        <Button
-          size="sm"
-          variant={params.flipY ? 'primary' : 'secondary'}
-          className="!px-1 !py-1 text-[10px]"
-          onClick={() => setTransform({ flipY: !params.flipY })}
-        >
-          {t('垂直翻转', 'Flip vertical')}
-        </Button>
-      </div>
+      )}
     </div>
   )
 }

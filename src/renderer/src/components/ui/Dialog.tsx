@@ -46,8 +46,9 @@ const Dialog: React.FC<DialogProps> = ({
     if (!open) return
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const surface = surfaceRef.current
-    const focusable = surface?.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')
-    ;(initialFocusRef?.current || focusable || surface)?.focus()
+    // Focus the surface rather than its first control: Tab still enters the
+    // dialog, but opening it with the mouse does not paint a stray focus ring.
+    ;(initialFocusRef?.current || surface)?.focus()
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape' && onCloseRef.current) {
         event.preventDefault()
@@ -82,7 +83,7 @@ const Dialog: React.FC<DialogProps> = ({
     <AnimatePresence onExitComplete={onExitComplete}>
       {open && (
         <motion.div
-          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/65 p-4 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/55 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
@@ -98,19 +99,19 @@ const Dialog: React.FC<DialogProps> = ({
           <motion.div
             ref={surfaceRef}
             tabIndex={-1}
-            className={cx('ui-dialog-surface my-4 max-h-[calc(100vh-2rem)] w-[460px] max-w-[92vw] overflow-y-auto', className)}
+            className={cx('ui-dialog-surface outline-none max-h-[calc(100vh-2rem)] w-[460px] max-w-[92vw] overflow-y-auto', className)}
             style={{ transformOrigin }}
-            initial={{ opacity: 0, scale: 0.96, y: 10, filter: 'blur(8px)' }}
+            initial={{ opacity: 0, scale: 0.96, y: 10, filter: 'blur(6px)' }}
             animate={{ opacity: 1, scale: 1, y: 0, filter: 'blur(0px)' }}
             exit={{ opacity: 0, scale: 0.97, y: 6, filter: 'blur(5px)' }}
             transition={{ type: 'spring', bounce: 0, duration: 0.36 }}
           >
             <div className="mb-4 flex items-start justify-between gap-4">
-              <div>
+              <div className="min-w-0">
                 <h2 id={titleId} className="text-base font-semibold leading-tight tracking-[-0.01em] text-text-primary">{title}</h2>
                 {description && <p id={descriptionId} className="mt-1 text-xs leading-relaxed text-text-secondary">{description}</p>}
               </div>
-              {onClose && <IconButton label={t('关闭弹窗', 'Close dialog')} icon={<X aria-hidden size={16} />} onClick={onClose} />}
+              {onClose && <IconButton label={t('关闭弹窗', 'Close dialog')} icon={<X aria-hidden size={16} />} onClick={onClose} className="-mr-1.5 -mt-1.5 shrink-0" />}
             </div>
             {children}
           </motion.div>

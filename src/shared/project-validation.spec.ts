@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { isProjectData, sanitizeProjectForPersistence } from './project-validation'
+import { DEFAULT_SUBTITLE_STYLE } from './subtitle-utils'
 import type { MediaOperation, ProjectData, ProjectSettings } from './types'
 
 function createDefaultOperations(duration: number): MediaOperation[] {
@@ -34,6 +35,41 @@ function project(): ProjectData {
 }
 
 describe('project validation', () => {
+  const cue = { id: 'sub', startTime: 1, endTime: 3, text: '你好', clipId: 'clip', speaker: 'A',
+    words: [{ text: '你', startTime: 1, endTime: 2, confidence: 1 }] }
+
+  it('opens original v1 documents and persists sorted cues and a complete style under v1', () => {
+    const legacy = project()
+    expect(legacy.subtitles).toBeUndefined()
+    expect(isProjectData(legacy)).toBe(true)
+    expect(sanitizeProjectForPersistence(legacy)).toMatchObject({ schemaVersion: 1, subtitles: [], subtitleStyle: DEFAULT_SUBTITLE_STYLE })
+    const earlier = { id: 'early', startTime: 0, endTime: 0.5, text: '先' }
+    const value = { ...legacy, subtitles: [cue, earlier], subtitleStyle: { ...DEFAULT_SUBTITLE_STYLE, fontColor: '#aBcDeF' } }
+    expect(isProjectData(value)).toBe(true)
+    const saved = sanitizeProjectForPersistence(value)
+    expect(JSON.parse(JSON.stringify(saved))).toMatchObject({ schemaVersion: 1, subtitles: [earlier, cue], subtitleStyle: value.subtitleStyle })
+    expect(isProjectData(saved)).toBe(true)
+    expect(value.subtitles[0]).toBe(cue)
+  })
+
+  it.each([
+    null, {}, [cue, cue], Array(20_001).fill(cue), [{ ...cue, id: ' ' }], [{ ...cue, startTime: -1 }],
+    [{ ...cue, endTime: NaN }], [{ ...cue, endTime: Infinity }], [{ ...cue, endTime: 1 }],
+    [{ ...cue, text: ' ' }], [{ ...cue, text: 'a'.repeat(2001) }], [{ ...cue, speaker: 2 }],
+    [{ ...cue, words: [{}] }], [{ ...cue, words: Array(2001).fill(cue.words[0]) }],
+    [{ ...cue, words: [{ ...cue.words[0], confidence: 1.01 }] }], [{ ...cue, words: [{ ...cue.words[0], startTime: 0 }] }],
+    [{ ...cue, words: [{ ...cue.words[0], endTime: 1 }] }], [{ ...cue, words: [{ ...cue.words[0], endTime: 4 }] }]
+  ].map(subtitles => ({ subtitles })))('rejects invalid cue or word data (#$#)', ({ subtitles }) => {
+    expect(isProjectData({ ...project(), subtitles })).toBe(false)
+  })
+
+  it.each([
+    { fontFamily: 'bad\nfont' }, { fontColor: '#fff' }, { outlineColor: '000000' }, { backgroundColor: '#12345678' },
+    { fontSize: 11 }, { fontSize: 161 }, { outlineWidth: -1 }, { outlineWidth: 13 }, { backgroundOpacity: -1 },
+    { backgroundOpacity: 101 }, { marginV: 401 }, { marginV: -1 }, { position: 'left' }
+  ])('rejects invalid style %j', patch => {
+    expect(isProjectData({ ...project(), subtitleStyle: { ...DEFAULT_SUBTITLE_STYLE, ...patch } })).toBe(false)
+  })
   it('accepts a valid project and strips ephemeral proxy paths', () => {
     const value = project()
     value.clips[0].embeddedAudioEnabled = false

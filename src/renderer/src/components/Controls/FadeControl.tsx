@@ -1,7 +1,7 @@
 import React from 'react'
+import { TrendingDown, TrendingUp, X } from 'lucide-react'
 import { useProjectStore } from '../../stores/project-store'
 import { useShallow } from 'zustand/react/shallow'
-import { getClipTimelineRange } from '../../../../shared/timeline-utils'
 import { formatTime } from '../../lib/utils'
 import { Button } from '../ui'
 import { usePreferences } from '../../contexts/preferences'
@@ -10,7 +10,6 @@ const FadeControl: React.FC = () => {
   const { t } = usePreferences()
   const {
     clips,
-    operationsByClip,
     selectedClipId,
     linkedGroups,
     audioFades,
@@ -18,7 +17,6 @@ const FadeControl: React.FC = () => {
     deleteAudioFade
   } = useProjectStore(useShallow((state) => ({
     clips: state.clips,
-    operationsByClip: state.operationsByClip,
     selectedClipId: state.selectedClipId,
     linkedGroups: state.linkedGroups,
     audioFades: state.audioFades,
@@ -41,58 +39,47 @@ const FadeControl: React.FC = () => {
   const fades = targetAudioClip
     ? audioFades.filter((fade) => fade.clipId === targetAudioClip.id)
     : []
-  const duration = targetAudioClip
-    ? getClipTimelineRange(targetAudioClip, operationsByClip).visibleDuration
-    : 0
 
   return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-2">
-        <Button
-          size="sm"
-          variant={fades.some((fade) => fade.kind === 'in') ? 'primary' : 'secondary'}
-          disabled={!targetAudioClip}
-          onClick={() => addAudioFade('in')}
-        >
-          {t('添加淡入', 'Add fade in')}
-        </Button>
-        <Button
-          size="sm"
-          variant={fades.some((fade) => fade.kind === 'out') ? 'primary' : 'secondary'}
-          disabled={!targetAudioClip}
-          onClick={() => addAudioFade('out')}
-        >
-          {t('添加淡出', 'Add fade out')}
-        </Button>
-      </div>
-
-      {!targetAudioClip && (
+    <div>
+      <span className="ui-label mb-1.5 block">{t('淡入淡出', 'Fades')}</span>
+      {!targetAudioClip ? (
         <p className="text-xs text-text-muted">{t('请选择音频片段，或选择已链接音频的视频片段。', 'Select an audio clip or a video clip with linked audio.')}</p>
-      )}
-
-      {targetAudioClip && (
-        <div className="space-y-1.5">
-          {fades.length === 0 && (
-            <p className="text-xs text-text-muted">{t('当前音频未添加淡入或淡出。', 'No audio fades have been added.')}</p>
-          )}
-          {fades.map((fade) => (
-            <div
-              key={fade.id}
-              className="flex items-center justify-between gap-2 rounded-sm border border-border bg-panel-muted px-2 py-1.5 text-xs"
-            >
-              <span className="text-text-secondary">
-                {fade.kind === 'in' ? t('淡入', 'Fade in') : t('淡出', 'Fade out')} · {formatTime(Math.max(0, fade.endOffset - fade.startOffset))}
-              </span>
-              <button
-                className="text-text-muted hover:text-text-primary"
-                onClick={() => deleteAudioFade(fade.id)}
-              >
-                {t('删除', 'Delete')}
-              </button>
-            </div>
-          ))}
-          <p className="text-[10px] text-text-muted">{t(`音频时长 ${formatTime(duration)}`, `Audio duration ${formatTime(duration)}`)}</p>
+      ) : (
+        <div className="grid grid-cols-2 gap-1.5">
+          {(['in', 'out'] as const).map((kind) => {
+            const fade = fades.find((item) => item.kind === kind)
+            const Icon = kind === 'in' ? TrendingUp : TrendingDown
+            const name = kind === 'in' ? t('淡入', 'Fade in') : t('淡出', 'Fade out')
+            if (!fade) {
+              return (
+                <Button key={kind} size="sm" leadingIcon={<Icon aria-hidden size={13} strokeWidth={1.75} />} onClick={() => addAudioFade(kind)}>
+                  {kind === 'in' ? t('添加淡入', 'Add fade in') : t('添加淡出', 'Add fade out')}
+                </Button>
+              )
+            }
+            return (
+              <div key={kind} className="flex min-h-7 items-center gap-1.5 rounded-sm border border-accent/35 bg-accent/15 pl-2 pr-0.5 text-[11px] text-accent-soft">
+                <Icon aria-hidden size={13} strokeWidth={1.75} className="shrink-0" />
+                <span className="min-w-0 flex-1 truncate font-medium">
+                  {name} <span className="font-mono tabular-nums opacity-80">{formatTime(Math.max(0, fade.endOffset - fade.startOffset))}</span>
+                </span>
+                <button
+                  type="button"
+                  aria-label={t(`删除${name}`, `Delete ${name.toLowerCase()}`)}
+                  title={t('删除', 'Delete')}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-xs outline-none hover:bg-accent/25 focus-visible:ring-2 focus-visible:ring-accent"
+                  onClick={() => deleteAudioFade(fade.id)}
+                >
+                  <X aria-hidden size={12} />
+                </button>
+              </div>
+            )
+          })}
         </div>
+      )}
+      {targetAudioClip && fades.length > 0 && (
+        <p className="mt-1.5 text-[10px] leading-relaxed text-text-muted">{t('在时间线上拖动淡化块的边缘可调整时长。', 'Drag a fade block’s edge on the timeline to change its length.')}</p>
       )}
     </div>
   )

@@ -9,6 +9,8 @@ interface IconButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> 
   variant?: ButtonVariant
   size?: 'sm' | 'md'
   tooltipSide?: 'top' | 'bottom'
+  /** Toggle-style pressed state; exposed as aria-pressed. */
+  active?: boolean
 }
 
 const variantClass: Record<ButtonVariant, string> = {
@@ -19,7 +21,7 @@ const variantClass: Record<ButtonVariant, string> = {
 }
 
 const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
-  { label, icon, variant = 'ghost', size = 'md', tooltipSide, className, type = 'button', ...rest },
+  { label, icon, variant = 'ghost', size = 'md', tooltipSide, active, className, type = 'button', ...rest },
   ref
 ) {
   const button = (
@@ -28,9 +30,12 @@ const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconB
       ref={ref}
       type={type}
       aria-label={label}
+      aria-pressed={active}
       className={cx(
         variantClass[variant],
         size === 'sm' ? 'h-7 min-h-7 w-7 p-0' : 'h-8 min-h-8 w-8 p-0',
+        active && 'ui-btn-active',
+        rest.disabled && 'cursor-not-allowed opacity-40',
         className
       )}
     >

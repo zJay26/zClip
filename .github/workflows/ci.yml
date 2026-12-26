@@ -27,3 +27,4 @@ jobs:
       - run: npm run pack:dir
       - run: npm run check:packaged
       - run: npm run check:editor-ui
+      - run: npm run check:agent

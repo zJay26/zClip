@@ -15,11 +15,18 @@ import type {
   H264Preset,
   PcmBitDepth,
   QualityPreset,
-  ResolutionPreset
+  ResolutionPreset,
+  SubtitleExportMode
 } from '../../../../shared/types'
 import { EXPORT_QUALITY_PROFILES } from '../../../../shared/export-quality-presets'
-import { Badge, Button, Dialog, ProgressBar } from '../ui'
-import { formatTime, parseTime } from '../../lib/utils'
+import { getSoftSubtitleCodec } from '../../../../shared/subtitle-utils'
+import { BatchRanges, clipRows, rangeValues, type RangeRow } from './BatchRanges'
+import { validBatchRanges } from '@shared/export-batch'
+import { supportsTargetSize, targetRates } from '@shared/target-size'
+import { getClipTimelineRange } from '@shared/timeline-utils'
+import { AlertTriangle, Download, SlidersHorizontal } from 'lucide-react'
+import { Button, Dialog, ProgressBar, ToggleGroup } from '../ui'
+import { cx, formatTime, parseTime } from '../../lib/utils'
 import { translate, usePreferences } from '../../contexts/preferences'
 
 interface ExportDialogProps {
@@ -29,36 +36,43 @@ interface ExportDialogProps {
 }
 
 const RESOLUTIONS: { value: ResolutionPreset; label: string; labelEn?: string }[] = [
-  { value: 'original', label: '原始分辨率', labelEn: 'Original resolution' },
-  { value: '1080p', label: '1080p (1920x1080)' },
-  { value: '720p', label: '720p (1280x720)' },
-  { value: '480p', label: '480p (854x480)' }
+  { value: 'original', label: '原始', labelEn: 'Original' },
+  { value: '1080p', label: '1080p' },
+  { value: '720p', label: '720p' },
+  { value: '480p', label: '480p' }
 ]
 
 const QUALITIES: { value: QualityPreset; label: string; labelEn: string }[] = [
-  { value: 'ultra_high', label: '超高质量', labelEn: 'Ultra high' },
-  { value: 'high', label: '高质量', labelEn: 'High' },
-  { value: 'medium', label: '中等', labelEn: 'Medium' },
-  { value: 'low', label: '低质量', labelEn: 'Low' },
-  { value: 'ultra_low', label: '超低质量', labelEn: 'Ultra low' },
+  { value: 'ultra_high', label: '超高', labelEn: 'Ultra' },
+  { value: 'high', label: '高', labelEn: 'High' },
+  { value: 'medium', label: '中', labelEn: 'Medium' },
+  { value: 'low', label: '低', labelEn: 'Low' },
+  { value: 'ultra_low', label: '超低', labelEn: 'Lowest' },
   { value: 'custom', label: '自定义', labelEn: 'Custom' }
 ]
 
-const VIDEO_FORMATS: { value: ExportFormat; label: string; labelEn?: string }[] = [
-  { value: 'mp4', label: 'MP4 (H.264 + AAC)' },
-  { value: 'mov', label: 'MOV (H.264 + AAC)' },
-  { value: 'mkv', label: 'MKV (H.264 + AAC)' },
-  { value: 'webm', label: 'WEBM (VP9 + Opus)' },
-  { value: 'gif', label: 'GIF (动画图像)', labelEn: 'GIF (animated image)' },
-  { value: 'webp', label: 'WEBP (动画图像)', labelEn: 'WEBP (animated image)' }
+interface FormatOption {
+  value: ExportFormat
+  name: string
+  detail: string
+  detailEn?: string
+}
+
+const VIDEO_FORMATS: FormatOption[] = [
+  { value: 'mp4', name: 'MP4', detail: 'H.264 + AAC' },
+  { value: 'mov', name: 'MOV', detail: 'H.264 + AAC' },
+  { value: 'mkv', name: 'MKV', detail: 'H.264 + AAC' },
+  { value: 'webm', name: 'WebM', detail: 'VP9 + Opus' },
+  { value: 'gif', name: 'GIF', detail: '动画图像', detailEn: 'Animated image' },
+  { value: 'webp', name: 'WebP', detail: '动画图像', detailEn: 'Animated image' }
 ]
 
-const AUDIO_FORMATS: { value: ExportFormat; label: string; labelEn?: string }[] = [
-  { value: 'mp3', label: 'MP3' },
-  { value: 'wav', label: 'WAV' },
-  { value: 'flac', label: 'FLAC' },
-  { value: 'aac', label: 'AAC' },
-  { value: 'opus', label: 'Opus' }
+const AUDIO_FORMATS: FormatOption[] = [
+  { value: 'mp3', name: 'MP3', detail: '通用有损', detailEn: 'Universal lossy' },
+  { value: 'aac', name: 'AAC', detail: '高效有损', detailEn: 'Efficient lossy' },
+  { value: 'opus', name: 'Opus', detail: '低码率优选', detailEn: 'Best at low bitrates' },
+  { value: 'wav', name: 'WAV', detail: '无压缩', detailEn: 'Uncompressed' },
+  { value: 'flac', name: 'FLAC', detail: '无损压缩', detailEn: 'Lossless' }
 ]
 
 const H264_PRESETS: { value: H264Preset; label: string }[] = [
@@ -89,7 +103,7 @@ const DEFAULT_CUSTOM_OPTIONS: ExportCustomOptions = {
 }
 
 type ExportStep = 'configure' | 'running'
-type ExportMode = 'timeline' | 'selection' | 'range'
+type ExportMode = 'timeline' | 'selection' | 'range' | 'batch'
 type NumericCustomOptionKey =
   | 'crf'
   | 'videoBitrateKbps'
@@ -189,14 +203,36 @@ function parseBoundedIntInput(value: string, min: number, max: number): number |
   return Math.max(min, Math.min(max, Math.round(parsed)))
 }
 
+const Field: React.FC<{ label: string; hint?: React.ReactNode; children: React.ReactNode; className?: string }> = ({ label, hint, children, className }) => (
+  <div className={className}>
+    <div className="mb-1.5 flex items-baseline justify-between gap-3">
+      <span className="ui-label">{label}</span>
+      {hint && <span className="min-w-0 truncate text-[11px] text-text-muted">{hint}</span>}
+    </div>
+    {children}
+  </div>
+)
+
+const Stat: React.FC<{ label: string; value: string }> = ({ label, value }) => (
+  <div className="rounded-sm bg-panel-muted px-3 py-2.5">
+    <p className="text-[11px] text-text-muted">{label}</p>
+    <p className="mt-1 text-sm font-semibold tabular-nums text-text-primary">{value}</p>
+  </div>
+)
+
 const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef }) => {
   const { t } = usePreferences()
   const [resolution, setResolution] = useState<ResolutionPreset>('original')
   const [quality, setQuality] = useState<QualityPreset>('high')
   const [customOptions, setCustomOptions] = useState<ExportCustomOptions>(DEFAULT_CUSTOM_OPTIONS)
   const [format, setFormat] = useState<ExportFormat>('mp4')
+  const [subtitleMode, setSubtitleMode] = useState<SubtitleExportMode>('burn_in')
   const [gifLoop, setGifLoop] = useState<GifLoopMode>('infinite')
   const [exportMode, setExportMode] = useState<ExportMode>('timeline')
+  const [rows, setRows] = useState<RangeRow[]>([])
+  const [limitSize, setLimitSize] = useState(false)
+  const [sizeText, setSizeText] = useState('25')
+  const sizeMode = limitSize && supportsTargetSize(format)
   const [rangeStartText, setRangeStartText] = useState('00:00.00')
   const [rangeEndText, setRangeEndText] = useState('00:00.00')
   const [step, setStep] = useState<ExportStep>('configure')
@@ -204,12 +240,14 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
   const configureScrollRef = useRef<HTMLDivElement>(null)
   const prevFormatRef = useRef<ExportFormat>(format)
   const etaEstimatorRef = useRef<{ percent: number; ts: number; etaSec: number | null } | null>(null)
-  const { mediaInfo, clips, selectedClipIds, timelineDuration } = useProjectStore(useShallow((state) => ({
+  const { mediaInfo, clips, selectedClipIds, timelineDuration, hasSubtitles } = useProjectStore(useShallow((state) => ({
+    hasSubtitles: state.subtitles.some(cue => !cue.title),
     mediaInfo: state.mediaInfo,
     clips: state.clips,
     selectedClipIds: state.selectedClipIds,
     timelineDuration: state.timelineDuration
   })))
+  const batchValid = validBatchRanges(rangeValues(rows), timelineDuration)
   const hasAnyVideo = clips.some((clip) => clip.track === 'video' && clip.mediaInfo.hasVideo)
   const isAudioOnly = clips.length > 0 ? !hasAnyVideo : mediaInfo ? !mediaInfo.hasVideo : false
   const selectedClips = clips.filter((clip) => selectedClipIds.includes(clip.id))
@@ -221,6 +259,10 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
 
   const formatOptions = effectiveAudioOnly ? AUDIO_FORMATS : VIDEO_FORMATS
   const animatedFormat = isAnimatedImageFormat(format)
+  const supportsSoft = getSoftSubtitleCodec(format) !== null
+  useEffect(() => {
+    if (subtitleMode === 'soft' && !supportsSoft) setSubtitleMode('burn_in')
+  }, [subtitleMode, supportsSoft])
   const h264Format = ['mp4', 'mov', 'mkv'].includes(format)
   const supportsAudioBitrate = ['mp3', 'aac', 'opus', 'mp4', 'mov', 'mkv', 'webm'].includes(format)
   const customAudioBitrateMax = format === 'mp3' ? 320 : format === 'opus' || format === 'webm' ? 510 : 512
@@ -241,7 +283,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
   }
 
   // Pass onClose as onComplete — dialog auto-closes after export success
-  const { startExport, cancelExport, exporting, exportProgress } = useExport({
+  const { startExport, cancelExport, exporting, exportProgress, batchResult, batchNumber } = useExport({
     onComplete: onClose
   })
 
@@ -255,8 +297,9 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
   }, [format, effectiveAudioOnly])
 
   useEffect(() => {
-    if (open) {
+    if (open && !exporting) {
       setStep('configure')
+      setLimitSize(false)
       setExportMode('timeline')
       setRangeStartText('00:00.00')
       setRangeEndText(formatTime(timelineDuration))
@@ -270,7 +313,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
         })
       }
     }
-  }, [open, effectiveAudioOnly, timelineDuration])
+  }, [open])
 
   useEffect(() => {
     if (!exporting) {
@@ -328,7 +371,9 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
 
   const handleExport = async (): Promise<void> => {
     let scope: ExportScope = { mode: 'timeline' }
-    if (exportMode === 'selection') {
+    if (exportMode === 'batch') {
+      scope = { mode: 'batch', ranges: rangeValues(rows) }
+    } else if (exportMode === 'selection') {
       scope = { mode: 'selection' }
     } else if (exportMode === 'range') {
       const startTime = parseTime(rangeStartText)
@@ -345,7 +390,9 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
       format,
       gifLoop,
       scope,
-      customOptions
+      customOptions,
+      hasSubtitles && !effectiveAudioOnly ? subtitleMode : undefined,
+      sizeMode ? Number(sizeText) : undefined
     )
     if (!started) {
       setStep('configure')
@@ -366,7 +413,21 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
       parsedRangeEnd > parsedRangeStart &&
       parsedRangeStart >= 0 &&
       parsedRangeEnd <= Math.max(timelineDuration, 0.001))
-  const canStartExport = Boolean(format && quality) &&
+  let budget = ''
+  if (sizeMode) {
+    const selection = selectedClips.map(c => getClipTimelineRange(c, useProjectStore.getState().operationsByClip))
+    const duration = exportMode === 'range' ? (parsedRangeEnd ?? 0) - (parsedRangeStart ?? 0)
+      : exportMode === 'batch' ? Math.max(...rangeValues(rows).map(r => r.endTime - r.startTime))
+      : exportMode === 'selection' ? Math.max(...selection.map(r => r.end)) - Math.min(...selection.map(r => r.start))
+      : timelineDuration
+    try {
+      const audio = (exportMode === 'selection' ? selectedClips : clips).some(c => c.mediaInfo.hasAudio)
+      const rates = targetRates(Number(sizeText), duration, audio)
+      budget = t('视频约 ', 'Video ≈ ') + rates.videoBitrateKbps + ' kbps'
+    } catch { /* invalid size/range is shown inline */ }
+  }
+  const canStartExport = Boolean(format && quality) && (!sizeMode || !!budget) &&
+    (exportMode !== 'batch' || batchValid) &&
     rangeValid &&
     (exportMode !== 'selection' || selectedClipIds.length > 0)
   const progressPercentText = exportProgress ? `${exportProgress.percent.toFixed(1)}%` : t('准备中…', 'Preparing…')
@@ -388,104 +449,171 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
           : t('估算中…', 'Estimating…')
     : t('准备中…', 'Preparing…')
 
+  const hasCustomFields = quality === 'custom'
+  const rangeDuration = exportMode === 'range'
+    ? (parsedRangeStart !== null && parsedRangeEnd !== null && rangeValid ? parsedRangeEnd - parsedRangeStart : null)
+    : exportMode === 'timeline'
+      ? timelineDuration
+      : null
+  const activeFormat = formatOptions.find((item) => item.value === format)
+  const summary = [
+    activeFormat?.name,
+    sizeMode ? '≤ ' + sizeText + ' MB' : null,
+    effectiveAudioOnly ? null : (resolution === 'original' ? t('原始分辨率', 'Original resolution') : resolution),
+    exportMode === 'batch' ? t(`${rows.length} 个文件`, `${rows.length} files`) :
+      rangeDuration !== null ? formatTime(rangeDuration) : t(`${selectedClipIds.length} 个片段`, `${selectedClipIds.length} clips`)
+  ].filter(Boolean).join(' · ')
+
   return (
     <Dialog
       open={open}
       onClose={handleClose}
       originRef={originRef}
       closeOnBackdrop={!exporting}
+      className="w-[640px]"
       title={effectiveAudioOnly ? t('导出音频', 'Export audio') : t('导出视频', 'Export video')}
+      description={step === 'configure' && !exporting
+        ? t('选好格式与质量，下一步选择保存位置。', 'Pick a format and quality, then choose where to save.')
+        : undefined}
     >
-      <div className="flex items-center gap-2 mb-4">
-        <Badge tone={step === 'configure' ? 'accent' : 'default'}>{t('1 配置', '1 Configure')}</Badge>
-        <Badge tone={step === 'running' ? 'accent' : 'default'}>{t('2 执行', '2 Export')}</Badge>
-      </div>
-
       {!exporting && step === 'configure' && (
-        <div className="flex max-h-[62vh] flex-col">
-          <div ref={configureScrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 pb-3">
-            {!effectiveAudioOnly && (
-              <div>
-                <label className="text-xs font-medium text-text-secondary uppercase tracking-wider block mb-2">{t('分辨率', 'Resolution')}</label>
-                <div className="space-y-1">
-                  {RESOLUTIONS.map((r) => (
-                    <label
-                      key={r.value}
-                      className={`flex items-center gap-2 px-3 py-2 rounded-md cursor-pointer border transition-colors ${
-                        resolution === r.value ? 'border-accent bg-accent/10' : 'border-transparent hover:bg-panel-hover'
-                      }`}
+        <div className="flex max-h-[68vh] flex-col">
+          <div ref={configureScrollRef} className="-mx-1 min-h-0 flex-1 space-y-5 overflow-y-auto px-1 pb-4">
+            <Field label={t('格式', 'Format')}>
+              <div
+                role="group"
+                aria-label={t('格式', 'Format')}
+                className={cx('grid gap-1.5', effectiveAudioOnly ? 'grid-cols-5' : 'grid-cols-3 sm:grid-cols-6')}
+              >
+                {formatOptions.map((item) => {
+                  const selected = format === item.value
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setFormat(item.value)}
+                      className={cx(
+                        'flex min-h-[52px] flex-col items-start justify-center rounded-sm border px-2.5 py-1.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent',
+                        selected
+                          ? 'border-accent/50 bg-accent/15'
+                          : 'border-transparent bg-panel-muted hover:bg-panel-hover'
+                      )}
                     >
-                      <input
-                        type="radio"
-                        name="resolution"
-                        value={r.value}
-                        checked={resolution === r.value}
-                        onChange={() => setResolution(r.value)}
-                        className="accent-accent"
-                      />
-                      <span className="text-sm text-text-primary">{r.labelEn ? t(r.label, r.labelEn) : r.label}</span>
-                    </label>
-                  ))}
-                </div>
+                      <span className={cx('text-xs font-semibold', selected ? 'text-accent-soft' : 'text-text-primary')}>{item.name}</span>
+                      <span className="mt-0.5 max-w-full truncate text-[10px] text-text-muted">{item.detailEn ? t(item.detail, item.detailEn) : item.detail}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </Field>
+
+            <div className="grid gap-3">
+              {!effectiveAudioOnly && (
+                <Field label={t('分辨率', 'Resolution')}>
+                  <ToggleGroup<ResolutionPreset>
+                    label={t('分辨率', 'Resolution')}
+                    size="md"
+                    value={resolution}
+                    onChange={setResolution}
+                    options={RESOLUTIONS.map((item) => ({ value: item.value, label: item.labelEn ? t(item.label, item.labelEn) : item.label }))}
+                  />
+                </Field>
+              )}
+              <Field label={t('导出范围', 'Export range')} hint={t(`时间线总长 ${formatTime(timelineDuration)}`, `Timeline ${formatTime(timelineDuration)}`)}>
+                <ToggleGroup<ExportMode>
+                  label={t('导出范围', 'Export range')}
+                  size="md"
+                  value={exportMode}
+                  onChange={mode => {
+                    if (mode === 'batch' && !rows.length) setRows(clipRows())
+                    setExportMode(mode)
+                  }}
+                  options={[
+                    { value: 'timeline', label: t('整条时间线', 'Timeline') },
+                    { value: 'selection', label: t(`所选片段 (${selectedClipIds.length})`, `Selection (${selectedClipIds.length})`), disabled: selectedClipIds.length === 0 },
+                    { value: 'range', label: t('自定义', 'Custom') },
+                    { value: 'batch', label: t('批量导出', 'Batch') }
+                  ]}
+                />
+              </Field>
+            </div>
+
+            {hasSubtitles && !effectiveAudioOnly && (
+              <Field label={t('字幕', 'Subtitles')}>
+                <ToggleGroup<SubtitleExportMode>
+                  label={t('字幕', 'Subtitles')}
+                  value={subtitleMode}
+                  onChange={setSubtitleMode}
+                  options={[
+                    { value: 'burn_in', label: t('烧录画面', 'Burn in') },
+                    { value: 'soft', label: t('软字幕轨', 'Soft'), disabled: !supportsSoft },
+                    { value: 'none', label: t('无', 'None') }
+                  ]}
+                />
+              </Field>
+            )}
+            {exportMode === 'range' && (
+              <div className="grid grid-cols-2 gap-3 rounded-sm bg-panel-muted/60 p-3">
+                <label>
+                  <span className="mb-1 block text-[11px] text-text-muted">{t('开始', 'Start')}</span>
+                  <input
+                    className={`ui-input w-full font-mono tabular-nums ${rangeValid ? '' : '!border-danger/70'}`}
+                    value={rangeStartText}
+                    onChange={(e) => setRangeStartText(e.target.value)}
+                  />
+                </label>
+                <label>
+                  <span className="mb-1 block text-[11px] text-text-muted">{t('结束', 'End')}</span>
+                  <input
+                    className={`ui-input w-full font-mono tabular-nums ${rangeValid ? '' : '!border-danger/70'}`}
+                    value={rangeEndText}
+                    onChange={(e) => setRangeEndText(e.target.value)}
+                  />
+                </label>
+                {!rangeValid && (
+                  <p className="col-span-2 text-[11px] text-danger">
+                    {t('结束时间需晚于开始时间，且都在时间线范围内。', 'The end must be after the start, and both must be within the timeline.')}
+                  </p>
+                )}
               </div>
             )}
 
-            <div>
-              <label className="text-xs font-medium text-text-secondary uppercase tracking-wider block mb-2">{t('格式', 'Format')}</label>
-              <div className="space-y-1">
-                {formatOptions.map((f) => (
-                  <label
-                    key={f.value}
-                    className={`flex items-center gap-2 px-3 py-2 rounded-md cursor-pointer border transition-colors ${
-                      format === f.value ? 'border-accent bg-accent/10' : 'border-transparent hover:bg-panel-hover'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="format"
-                      value={f.value}
-                      checked={format === f.value}
-                      onChange={() => setFormat(f.value)}
-                      className="accent-accent"
-                    />
-                    <span className="text-sm text-text-primary">{f.labelEn ? t(f.label, f.labelEn) : f.label}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="text-xs font-medium text-text-secondary uppercase tracking-wider block mb-2">{t('质量', 'Quality')}</label>
-              <div className="space-y-1">
-                {QUALITIES.map((q) => (
-                  <label
-                    key={q.value}
-                    className={`flex items-center gap-2 px-3 py-2 rounded-md cursor-pointer border transition-colors ${
-                      quality === q.value ? 'border-accent bg-accent/10' : 'border-transparent hover:bg-panel-hover'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="quality"
-                      value={q.value}
-                      checked={quality === q.value}
-                      onChange={() => setQuality(q.value)}
-                      className="accent-accent"
-                    />
-                    <div>
-                      <span className="text-sm text-text-primary">{t(q.label, q.labelEn)}</span>
-                      <span className="text-[10px] text-text-muted ml-2">
-                        {getQualityDescription(q.value, format)}
-                      </span>
-                    </div>
-                  </label>
-                ))}
-              </div>
-              {quality === 'custom' && (
-                <div className="mt-2 grid grid-cols-2 gap-2 rounded-md border border-border-subtle bg-panel-muted/50 p-3">
+            {exportMode === 'batch' && <>
+              <BatchRanges rows={rows} onChange={setRows} valid={batchValid} />
+              {batchResult?.files.map((file,i) => file.error && <p role="alert" key={file.outputPath} className="text-xs text-danger">
+                #{i+1} {file.error}
+              </p>)}
+            </>}
+            {supportsTargetSize(format) && <div className="flex flex-wrap items-center gap-2 text-xs">
+              <label className="flex items-center gap-2"><input type="checkbox" checked={limitSize}
+                onChange={e => setLimitSize(e.target.checked)} />
+                {t('限制每个文件大小', 'Limit each file size')}</label>
+              {sizeMode && <>
+                <input aria-label={t('目标大小 (MB)', 'Target size (MB)')} type="number" min="0.1" step="any"
+                  className="ui-input w-24 font-mono" value={sizeText} onChange={e => setSizeText(e.target.value)} /> MB
+                <span className={budget ? 'text-text-muted' : 'text-danger'}>{budget
+                  ? budget + t(' · 自动分配码率', ' · Automatic bitrate')
+                  : t('请检查范围或提高大小上限', 'Check the range or raise the limit')}</span>
+              </>}
+            </div>}
+            {!sizeMode && <Field label={t('质量', 'Quality')} hint={getQualityDescription(quality, format)}>
+              <ToggleGroup<QualityPreset>
+                label={t('质量', 'Quality')}
+                size="md"
+                value={quality}
+                onChange={setQuality}
+                options={QUALITIES.map((item) => ({
+                  value: item.value,
+                  label: t(item.label, item.labelEn),
+                  icon: item.value === 'custom' ? <SlidersHorizontal aria-hidden size={12} /> : undefined
+                }))}
+              />
+              {hasCustomFields && (
+                <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2.5 rounded-sm bg-panel-muted/60 p-3 sm:grid-cols-3">
                   {showCustomCrf && (
                     <label>
-                      <span className="mb-1 block text-xs text-text-muted">CRF</span>
+                      <span className="mb-1 block text-[11px] text-text-muted">CRF</span>
                       <input
                         type="number"
                         min={0}
@@ -498,7 +626,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   )}
                   {showCustomVideoBitrate && (
                     <label>
-                      <span className="mb-1 block text-xs text-text-muted">{t('视频码率 kbps', 'Video bitrate kbps')}</span>
+                      <span className="mb-1 block text-[11px] text-text-muted">{t('视频码率 kbps', 'Video bitrate kbps')}</span>
                       <input
                         type="number"
                         min={64}
@@ -511,7 +639,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   )}
                   {showCustomH264Preset && (
                     <label>
-                      <span className="mb-1 block text-xs text-text-muted">H.264 preset</span>
+                      <span className="mb-1 block text-[11px] text-text-muted">H.264 preset</span>
                       <select
                         className="ui-input w-full"
                         value={customOptions.h264Preset ?? 'medium'}
@@ -529,7 +657,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   )}
                   {showCustomVp9CpuUsed && (
                     <label>
-                      <span className="mb-1 block text-xs text-text-muted">VP9 CPU-used</span>
+                      <span className="mb-1 block text-[11px] text-text-muted">VP9 CPU-used</span>
                       <input
                         type="number"
                         min={0}
@@ -542,7 +670,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   )}
                   {showCustomAudioBitrate && (
                     <label>
-                      <span className="mb-1 block text-xs text-text-muted">{t('音频码率 kbps', 'Audio bitrate kbps')}</span>
+                      <span className="mb-1 block text-[11px] text-text-muted">{t('音频码率 kbps', 'Audio bitrate kbps')}</span>
                       <input
                         type="number"
                         min={32}
@@ -557,7 +685,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   )}
                   {showCustomAnimatedFps && (
                     <label>
-                      <span className="mb-1 block text-xs text-text-muted">{t('动图 FPS', 'Animation FPS')}</span>
+                      <span className="mb-1 block text-[11px] text-text-muted">{t('动图 FPS', 'Animation FPS')}</span>
                       <input
                         type="number"
                         min={1}
@@ -571,7 +699,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   {showCustomWebpQuality && (
                     <>
                       <label>
-                        <span className="mb-1 block text-xs text-text-muted">{t('WebP 质量', 'WebP quality')}</span>
+                        <span className="mb-1 block text-[11px] text-text-muted">{t('WebP 质量', 'WebP quality')}</span>
                         <input
                           type="number"
                           min={0}
@@ -582,7 +710,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                         />
                       </label>
                       <label>
-                        <span className="mb-1 block text-xs text-text-muted">{t('WebP 压缩级别', 'WebP compression')}</span>
+                        <span className="mb-1 block text-[11px] text-text-muted">{t('WebP 压缩级别', 'WebP compression')}</span>
                         <input
                           type="number"
                           min={0}
@@ -599,7 +727,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   {showCustomGifOptions && (
                     <>
                       <label>
-                        <span className="mb-1 block text-xs text-text-muted">{t('GIF 色彩数', 'GIF colors')}</span>
+                        <span className="mb-1 block text-[11px] text-text-muted">{t('GIF 色彩数', 'GIF colors')}</span>
                         <input
                           type="number"
                           min={4}
@@ -610,7 +738,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                         />
                       </label>
                       <label>
-                        <span className="mb-1 block text-xs text-text-muted">{t('GIF 抖动', 'GIF dithering')}</span>
+                        <span className="mb-1 block text-[11px] text-text-muted">{t('GIF 抖动', 'GIF dithering')}</span>
                         <select
                           className="ui-input w-full"
                           value={customOptions.gifDither ?? 'sierra2_4a'}
@@ -628,7 +756,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   {showCustomLosslessAudioOptions && (
                     <>
                       <label>
-                        <span className="mb-1 block text-xs text-text-muted">{t('最高采样率 Hz', 'Max sample rate Hz')}</span>
+                        <span className="mb-1 block text-[11px] text-text-muted">{t('最高采样率 Hz', 'Max sample rate Hz')}</span>
                         <input
                           type="number"
                           min={8000}
@@ -640,7 +768,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                         />
                       </label>
                       <label>
-                        <span className="mb-1 block text-xs text-text-muted">{t('音频位深', 'Audio bit depth')}</span>
+                        <span className="mb-1 block text-[11px] text-text-muted">{t('音频位深', 'Audio bit depth')}</span>
                         <select
                           className="ui-input w-full"
                           value={
@@ -664,7 +792,7 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   )}
                   {quality === 'custom' && format === 'flac' && (
                     <label>
-                      <span className="mb-1 block text-xs text-text-muted">{t('FLAC 压缩级别', 'FLAC compression')}</span>
+                      <span className="mb-1 block text-[11px] text-text-muted">{t('FLAC 压缩级别', 'FLAC compression')}</span>
                       <input
                         type="number"
                         min={0}
@@ -677,120 +805,42 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
                   )}
                 </div>
               )}
-            </div>
-
-            <div>
-              <label className="text-xs font-medium text-text-secondary uppercase tracking-wider block mb-2">{t('导出范围', 'Export range')}</label>
-              <div className="space-y-1">
-                {[
-                  { value: 'timeline' as const, label: t('整条时间线', 'Entire timeline'), disabled: false },
-                  { value: 'selection' as const, label: t(`所选片段（${selectedClipIds.length}）`, `Selected clips (${selectedClipIds.length})`), disabled: selectedClipIds.length === 0 },
-                  { value: 'range' as const, label: t('自定义片段范围', 'Custom time range'), disabled: false }
-                ].map((item) => (
-                  <label
-                    key={item.value}
-                    className={`flex items-center gap-2 px-3 py-2 rounded-md border transition-colors ${
-                      item.disabled
-                        ? 'cursor-not-allowed opacity-50 border-transparent'
-                        : exportMode === item.value
-                          ? 'cursor-pointer border-accent bg-accent/10'
-                          : 'cursor-pointer border-transparent hover:bg-panel-hover'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="export-mode"
-                      value={item.value}
-                      checked={exportMode === item.value}
-                      disabled={item.disabled}
-                      onChange={() => setExportMode(item.value)}
-                      className="accent-accent"
-                    />
-                    <span className="text-sm text-text-primary">{item.label}</span>
-                  </label>
-                ))}
-              </div>
-              {exportMode === 'range' && (
-                <div className="mt-2 grid grid-cols-2 gap-2">
-                  <label>
-                    <span className="mb-1 block text-xs text-text-muted">{t('开始', 'Start')}</span>
-                    <input
-                      className={`ui-input w-full font-mono ${rangeValid ? '' : 'border-danger/60'}`}
-                      value={rangeStartText}
-                      onChange={(e) => setRangeStartText(e.target.value)}
-                    />
-                  </label>
-                  <label>
-                    <span className="mb-1 block text-xs text-text-muted">{t('结束', 'End')}</span>
-                    <input
-                      className={`ui-input w-full font-mono ${rangeValid ? '' : 'border-danger/60'}`}
-                      value={rangeEndText}
-                      onChange={(e) => setRangeEndText(e.target.value)}
-                    />
-                  </label>
-                  <p className="col-span-2 text-[10px] text-text-muted">
-                    {t(`当前时间线总时长：${formatTime(timelineDuration)}`, `Timeline duration: ${formatTime(timelineDuration)}`)}
-                  </p>
-                </div>
-              )}
-            </div>
+            </Field>}
 
             {isAnimatedImageFormat(format) && (
               <div className="space-y-3">
-                <div className="rounded-md border border-warning/35 bg-warning/10 px-3 py-2.5">
-                  <div className="mb-1">
-                    <Badge tone="warning">{t('适合短动图', 'Best for short animations')}</Badge>
-                  </div>
+                <div className="flex items-start gap-2.5 rounded-sm bg-warning/10 px-3 py-2.5 ring-1 ring-inset ring-warning/30">
+                  <AlertTriangle aria-hidden size={15} strokeWidth={1.75} className="mt-0.5 shrink-0 text-warning" />
                   <p className="text-xs leading-relaxed text-text-secondary">
+                    <span className="font-semibold text-text-primary">{t('适合短动图。', 'Best for short animations. ')}</span>
                     {t(
-                      '较长内容建议使用 MP4 或 WebM。继续导出动图时，降低分辨率或帧率可显著减少内存占用。',
-                      'For longer content, use MP4 or WebM. Lower the resolution or frame rate to reduce memory use.'
+                      '较长内容建议使用 MP4 或 WebM；降低分辨率或帧率可显著减少内存占用。',
+                      'For longer content use MP4 or WebM; a lower resolution or frame rate reduces memory use.'
                     )}
                   </p>
                 </div>
-                <div>
-                  <label className="text-xs font-medium text-text-secondary uppercase tracking-wider block mb-2">{t('动图循环', 'Animation loop')}</label>
-                  <div className="space-y-1">
-                    <label
-                      className={`flex items-center gap-2 px-3 py-2 rounded-md cursor-pointer border transition-colors ${
-                        gifLoop === 'infinite' ? 'border-accent bg-accent/10' : 'border-transparent hover:bg-panel-hover'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="gif-loop"
-                        value="infinite"
-                        checked={gifLoop === 'infinite'}
-                        onChange={() => setGifLoop('infinite')}
-                        className="accent-accent"
-                      />
-                      <span className="text-sm text-text-primary">{t('无限循环', 'Loop forever')}</span>
-                    </label>
-                    <label
-                      className={`flex items-center gap-2 px-3 py-2 rounded-md cursor-pointer border transition-colors ${
-                        gifLoop === 'once' ? 'border-accent bg-accent/10' : 'border-transparent hover:bg-panel-hover'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="gif-loop"
-                        value="once"
-                        checked={gifLoop === 'once'}
-                        onChange={() => setGifLoop('once')}
-                        className="accent-accent"
-                      />
-                      <span className="text-sm text-text-primary">{t('仅播放一次', 'Play once')}</span>
-                    </label>
-                  </div>
-                </div>
+                <Field label={t('动图循环', 'Animation loop')}>
+                  <ToggleGroup<GifLoopMode>
+                    label={t('动图循环', 'Animation loop')}
+                    size="md"
+                    className="max-w-xs"
+                    value={gifLoop}
+                    onChange={setGifLoop}
+                    options={[
+                      { value: 'infinite', label: t('无限循环', 'Loop forever') },
+                      { value: 'once', label: t('仅播放一次', 'Play once') }
+                    ]}
+                  />
+                </Field>
               </div>
             )}
           </div>
 
-          <div className="mt-2 border-t border-border bg-panel pt-3">
-            <div className="flex gap-2 justify-end">
+          <div className="-mx-5 -mb-5 flex items-center justify-between gap-3 rounded-b-xl border-t border-border-subtle bg-panel-muted/40 px-5 py-3">
+            <p className="min-w-0 truncate text-xs text-text-muted" aria-live="polite">{summary}</p>
+            <div className="flex shrink-0 gap-2">
               <Button onClick={handleClose}>{t('取消', 'Cancel')}</Button>
-              <Button onClick={handleExport} variant="primary" disabled={!canStartExport}>
+              <Button onClick={handleExport} variant="primary" disabled={!canStartExport} leadingIcon={<Download aria-hidden size={14} strokeWidth={1.75} />}>
                 {t('开始导出', 'Start export')}
               </Button>
             </div>
@@ -799,31 +849,21 @@ const ExportDialog: React.FC<ExportDialogProps> = ({ open, onClose, originRef })
       )}
 
       {(exporting || step === 'running') && (
-        <div className="flex max-h-[62vh] flex-col">
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 pb-3">
-            <div className="flex items-end justify-between">
-              <span className="text-sm font-medium text-text-secondary">{t('导出执行中', 'Export in progress')}</span>
-              <span className="text-base font-semibold tabular-nums text-text-primary">{progressPercentText}</span>
-            </div>
-            <ProgressBar value={exportProgress?.percent ?? 0} />
-            <div className="grid grid-cols-2 gap-3">
-              <div className="rounded-md border border-border bg-panel-hover/30 px-3 py-2">
-                <p className="text-xs text-text-secondary">{t('处理速度（相对实时）', 'Processing speed (vs. real time)')}</p>
-                <p className="mt-1 text-base font-semibold tabular-nums text-text-primary">{progressSpeedText}</p>
-              </div>
-              <div className="rounded-md border border-border bg-panel-hover/30 px-3 py-2">
-                <p className="text-xs text-text-secondary">{t('预计剩余', 'Time remaining')}</p>
-                <p className="mt-1 text-base font-semibold tabular-nums text-text-primary">{progressEtaText}</p>
-              </div>
-            </div>
-            <p className="text-xs text-text-muted">{t('说明：1.0x 代表与实时处理速度相当，数值越大导出越快。', '1.0x matches real-time processing; higher values export faster.')}</p>
+        <div>
+          <div className="flex items-end justify-between">
+            <span className="text-xs font-medium text-text-secondary">{exportMode === 'batch' && batchNumber > 0 && `${batchNumber}/${rows.length} · `}{t('正在导出，请保持窗口打开', 'Exporting — keep this window open')}</span>
+            <span className="text-[28px] font-semibold leading-none tracking-[-0.03em] tabular-nums text-text-primary">{progressPercentText}</span>
           </div>
-          <div className="mt-2 border-t border-border bg-panel pt-3">
-            <div className="flex justify-end">
-              <Button onClick={handleClose} variant="danger">
-                {t('取消导出', 'Cancel export')}
-              </Button>
-            </div>
+          <ProgressBar value={exportProgress?.percent ?? 0} className="mt-3 h-2" />
+          <div className="mt-4 grid grid-cols-2 gap-2.5">
+            <Stat label={t('处理速度（相对实时）', 'Processing speed (vs. real time)')} value={progressSpeedText} />
+            <Stat label={t('预计剩余', 'Time remaining')} value={progressEtaText} />
+          </div>
+          <p className="mt-3 text-[11px] leading-relaxed text-text-muted">{t('1.0x 代表与实时处理速度相当，数值越大导出越快。', '1.0x matches real-time processing; higher values export faster.')}</p>
+          <div className="mt-4 flex justify-end">
+            <Button onClick={handleClose} variant="danger">
+              {t('取消导出', 'Cancel export')}
+            </Button>
           </div>
         </div>
       )}

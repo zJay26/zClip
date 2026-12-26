@@ -1,9 +1,10 @@
-import { app, BrowserWindow, dialog, shell, protocol, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog, shell, protocol, ipcMain, nativeTheme } from 'electron'
 import { join, isAbsolute, normalize, extname } from 'path'
 import { existsSync, statSync } from 'fs'
 import { fileURLToPath } from 'url'
 import { is } from '@electron-toolkit/utils'
 import { registerAllHandlers } from './ipc'
+import { initializeAgentManager, stopAgentManager } from './ipc/agent'
 import { IPC_CHANNELS } from '../shared/types'
 import {
   assertAuthorizedMediaPath,
@@ -22,7 +23,7 @@ import {
   registerTrustedWebContents
 } from './security/ipc-security'
 import { clearFileCapabilities, grantFileCapability } from './security/file-capabilities'
-import type { AppCloseDecision } from '../shared/types'
+import type { AppCloseDecision, WindowThemePreference } from '../shared/types'
 import { createRendererAssetResponse } from './renderer-asset-response'
 import { registerUpdateHandlers } from './ipc/update'
 import type { AppUpdater } from './services/app-updater'
@@ -37,13 +38,46 @@ let appUpdater: AppUpdater | null = null
 let updateInstallPending = false
 const pendingOpenFiles: string[] = []
 const smokeTestMode = process.argv.includes('--smoke-test')
+const TITLE_BAR_HEIGHT = 44
+
+// The renderer draws its own title bar; only the caption buttons stay native,
+// so their glyph colour and the pre-paint window background follow the theme.
+function getWindowChrome(): { backgroundColor: string; symbolColor: string } {
+  return nativeTheme.shouldUseDarkColors
+    ? { backgroundColor: '#090a0e', symbolColor: '#b2b7c5' }
+    : { backgroundColor: '#eaecf3', symbolColor: '#4c5262' }
+}
+
+function applyWindowChrome(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const chrome = getWindowChrome()
+  mainWindow.setBackgroundColor(chrome.backgroundColor)
+  if (process.platform !== 'darwin') {
+    mainWindow.setTitleBarOverlay({ color: 'rgba(0,0,0,0)', symbolColor: chrome.symbolColor, height: TITLE_BAR_HEIGHT })
+  }
+}
+
+nativeTheme.themeSource = 'dark'
+nativeTheme.on('updated', applyWindowChrome)
+
+ipcMain.on(IPC_CHANNELS.APP_SET_WINDOW_THEME, (event, theme: WindowThemePreference) => {
+  try {
+    assertTrustedIpcEvent(event)
+  } catch (error) {
+    console.warn('Rejected window theme request:', event.senderFrame?.url, error)
+    return
+  }
+  if (theme !== 'dark' && theme !== 'light' && theme !== 'system') return
+  nativeTheme.themeSource = theme
+  applyWindowChrome()
+})
 
 async function shutdownAndQuit(): Promise<void> {
   if (shutdownPromise) return shutdownPromise
   isQuitting = true
   closeRequestPending = false
   shutdownPromise = (async () => {
-    await Promise.allSettled([cancelExport(), cancelAllMediaJobs(), appUpdater?.dispose()])
+    await Promise.allSettled([stopAgentManager(), cancelExport(), cancelAllMediaJobs(), appUpdater?.dispose()])
     clearAuthorizedMediaPaths()
     clearFileCapabilities()
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
@@ -226,8 +260,11 @@ function createWindow(): void {
     minWidth: 960,
     minHeight: 640,
     show: false,
-    backgroundColor: '#0a0c10',
-    titleBarStyle: 'default',
+    backgroundColor: getWindowChrome().backgroundColor,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: process.platform === 'darwin'
+      ? true
+      : { color: 'rgba(0,0,0,0)', symbolColor: getWindowChrome().symbolColor, height: TITLE_BAR_HEIGHT },
     icon: appIconPath,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -296,10 +333,13 @@ function createWindow(): void {
     if (!isAllowed) event.preventDefault()
   })
 
-  mainWindow.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => {
-    callback(false)
+  // Everything stays denied except HTML fullscreen, which the preview uses.
+  mainWindow.webContents.session.setPermissionRequestHandler((webContents, permission, callback) => {
+    callback(permission === 'fullscreen' && webContents === mainWindow?.webContents)
   })
-  mainWindow.webContents.session.setPermissionCheckHandler(() => false)
+  mainWindow.webContents.session.setPermissionCheckHandler((webContents, permission) =>
+    permission === 'fullscreen' && webContents === mainWindow?.webContents
+  )
 
   // Open safe external links in browser
   mainWindow.webContents.setWindowOpenHandler((details) => {
@@ -338,6 +378,7 @@ function createWindow(): void {
 }
 
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock || isQuitting) return
   void enforceCachePolicies()
   protocol.handle('zclip-app', (request) =>
     createRendererAssetResponse(join(__dirname, '../renderer'), request)
@@ -370,7 +411,8 @@ app.whenReady().then(async () => {
     }
   })
 
-  registerAllHandlers()
+  registerAllHandlers(() => rendererReady && !isQuitting ? mainWindow : null)
+  await initializeAgentManager().catch(error => console.error('Local MCP initialization failed:', error))
   appUpdater = await registerUpdateHandlers(() => {
     if (!mainWindow || mainWindow.isDestroyed() || !rendererReady || closeRequestPending || isQuitting) return false
     updateInstallPending = true
@@ -406,10 +448,10 @@ app.on('before-quit', (event) => {
     requestAppClose()
     return
   }
-  isQuitting = true
-  void Promise.allSettled([cancelExport(), cancelAllMediaJobs()])
-  clearAuthorizedMediaPaths()
-  clearFileCapabilities()
+  if (!isQuitting && gotSingleInstanceLock) {
+    event.preventDefault()
+    void shutdownAndQuit()
+  }
 })
 
 export { mainWindow }

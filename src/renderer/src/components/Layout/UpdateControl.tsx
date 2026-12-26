@@ -7,10 +7,24 @@ import { useProjectStore } from '../../stores/project-store'
 import { formatFileSize } from '../../lib/utils'
 import { Button, Dialog, IconButton, ProgressBar } from '../ui'
 
-const UpdateControl: React.FC = () => {
+interface UpdateControlProps {
+  /** Render only the notice and dialog; another control (Settings) opens them. */
+  hideTrigger?: boolean
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  /** Reports whether a newer release is known, for badges elsewhere. */
+  onAvailableChange?: (available: boolean) => void
+}
+
+const UpdateControl: React.FC<UpdateControlProps> = ({ hideTrigger = false, open: controlledOpen, onOpenChange, onAvailableChange }) => {
   const { t, language } = usePreferences()
   const [state, setState] = useState<UpdateState | null>(null)
-  const [open, setOpen] = useState(false)
+  const [internalOpen, setInternalOpen] = useState(false)
+  const open = controlledOpen ?? internalOpen
+  const setOpen = (next: boolean): void => {
+    setInternalOpen(next)
+    onOpenChange?.(next)
+  }
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dismissed, setDismissed] = useState<string | null>(null)
@@ -46,6 +60,8 @@ const UpdateControl: React.FC = () => {
   }
 
   const release = state?.release
+  const hasRelease = !!release
+  useEffect(() => { onAvailableChange?.(hasRelease) }, [hasRelease, onAvailableChange])
   const downloading = state?.status === 'downloading'
   const downloaded = state?.status === 'downloaded'
   const busy = !!pending || downloading || state?.status === 'checking' || state?.status === 'installing'
@@ -62,12 +78,12 @@ const UpdateControl: React.FC = () => {
     : t('可以随时手动检查更新', 'You can check for updates at any time')
 
   return <>
-    <span className="relative shrink-0">
+    {!hideTrigger && <span className="relative shrink-0">
       <IconButton ref={originRef} label={t('软件更新', 'Software updates')} icon={<ArrowUpCircle aria-hidden size={16} strokeWidth={1.75} />} onClick={() => setOpen(true)} tooltipSide="bottom" />
       {release && <span className="pointer-events-none absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent" />}
-    </span>
+    </span>}
     {createPortal(<>
-      {notify && <aside className="ui-material fixed right-4 top-16 z-40 w-80 max-w-[90vw] rounded-lg p-4 shadow-xl" role="status" aria-live="polite">
+      {notify && <aside className="ui-material fixed right-3 top-14 z-40 w-80 max-w-[90vw] rounded-lg p-4" role="status" aria-live="polite">
         <p className="text-sm font-semibold text-text-primary">{downloaded ? t('更新已准备就绪', 'Update ready to install') : t(`发现 zClip ${release.version}`, `zClip ${release.version} is available`)}</p>
         <p className="mt-1 text-xs leading-relaxed text-text-secondary">{t('由你决定何时更新，可以继续剪辑。', 'Update when it suits you. You can keep editing.')}</p>
         <div className="mt-3 flex gap-2">
@@ -78,7 +94,7 @@ const UpdateControl: React.FC = () => {
       <Dialog open={open} title={t('软件更新', 'Software updates')} description={t('检查后由你决定是否下载；只有点击“退出并安装”才会启动安装。', 'Choose whether to download. Installation starts only when you click “Quit and install”.')} onClose={close} originRef={originRef} className="w-[540px]">
         <div className="space-y-4 text-xs text-text-secondary">
           {state && <>
-            <div className="flex items-center justify-between gap-3 rounded-md border border-border-subtle bg-bg-base/40 p-3">
+            <div className="flex items-center justify-between gap-3 rounded-md bg-panel-muted p-3">
               <div><p className="font-semibold text-text-primary">zClip {state.currentVersion}</p><p className="mt-1" role="status">{statusText}</p></div>
               <Button disabled={busy} onClick={() => void run('check', () => window.api.checkForUpdates())}>{t('检查更新', 'Check for updates')}</Button>
             </div>

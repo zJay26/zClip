@@ -101,7 +101,7 @@ const TimelineAudioFadeBlock: React.FC<TimelineAudioFadeBlockProps> = ({
       tabIndex={0}
       data-local-delete
       aria-label={t(`${label}，按 Delete 删除`, `${label}; press Delete to remove`)}
-      className="absolute z-30 overflow-hidden rounded-sm border border-cyan-200/80 bg-cyan-500/35 text-[10px] font-semibold text-white shadow-[0_0_8px_rgba(34,211,238,0.25)] outline-none focus-visible:ring-2 focus-visible:ring-white"
+      className="absolute z-30 overflow-hidden rounded-[6px] border border-white/55 bg-timeline-audio/45 text-[10px] font-semibold text-white outline-none backdrop-blur-[2px] focus-visible:ring-2 focus-visible:ring-white"
       style={{
         top: trackTopY + verticalInset,
         left,

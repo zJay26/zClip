@@ -8,20 +8,19 @@ import { useShallow } from 'zustand/react/shallow'
 import type { TimelineClip } from '../../../shared/types'
 import {
   getClipTimelineRange,
-  getTopmostVideoClipAtTime,
   getSpeedRate,
   mediaTimeToTimelineTime,
   timelineTimeToMediaTime
 } from '../../../shared/timeline-utils'
 import {
-  getEligibleTransitionCuts,
-  getTimelineTransitionTiming,
   transitionTimelineTimeToMediaTime,
-  type TransitionCut,
   type TimelineTransitionTiming
 } from '../../../shared/transition-utils'
+import { getTimelineIndex } from '../../../shared/timeline-index'
+import { isImagePath } from '../../../shared/media-formats'
 import { mediaUrlToPath, toMediaUrl } from '../lib/utils'
 import { useAudioPlaybackEngine } from './useAudioPlaybackEngine'
+import { useUiStore } from '../stores/ui-store'
 
 export type VideoBufferIndex = 0 | 1 | 2
 export type VideoBufferClipIds = readonly [string | null, string | null, string | null]
@@ -45,6 +44,7 @@ export function useVideoPlayer() {
   const videoBuffer1Ref = useRef<HTMLVideoElement>(null)
   const videoBuffer2Ref = useRef<HTMLVideoElement>(null)
   const animFrameRef = useRef<number>(0)
+  const togglePlayRef = useRef<(() => void) | null>(null)
   const pendingVideoSeeksRef = useRef<Map<VideoBufferIndex, PendingVideoSeek>>(new Map())
   const bufferClipIdsRef = useRef<Array<string | null>>([null, null, null])
   const activeVideoBufferRef = useRef<VideoBufferIndex>(0)
@@ -60,7 +60,7 @@ export function useVideoPlayer() {
   >(null)
   const syncVideoRateRef = useRef<((clipId: string | null) => void) | null>(null)
   const lastVideoClockRef = useRef<{ clipId: string; mediaTime: number } | null>(null)
-  const currentTimeRef = useRef(0)
+  const currentTimeRef = useRef(useProjectStore.getState().currentTime)
   const lastTickRef = useRef<number>(0)
   const playingRef = useRef(false)
   const activeTransitionClockRef = useRef<{
@@ -77,8 +77,7 @@ export function useVideoPlayer() {
     transitions,
     audioFades,
     setCurrentTime,
-    setPlaying,
-    activateClip
+    setPlaying
   } = useProjectStore(useShallow((state) => ({
     clips: state.clips,
     selectedClipId: state.selectedClipId,
@@ -88,11 +87,11 @@ export function useVideoPlayer() {
     transitions: state.transitions,
     audioFades: state.audioFades,
     setCurrentTime: state.setCurrentTime,
-    setPlaying: state.setPlaying,
-    activateClip: state.activateClip
+    setPlaying: state.setPlaying
   })))
 
-  const selectedClip = clips.find((clip) => clip.id === selectedClipId) || null
+  const timeline = getTimelineIndex(clips, operationsByClip, transitions)
+  const selectedClip = selectedClipId ? timeline.clipById.get(selectedClipId) ?? null : null
 
   const getVideoBuffer = useCallback((index: VideoBufferIndex): HTMLVideoElement | null => {
     if (index === 0) return videoRef.current
@@ -161,117 +160,14 @@ export function useVideoPlayer() {
     [timelineDuration]
   )
 
-  const findClipAtTime = useCallback(
-    (time: number) => {
-      if (clips.length === 0) return null
-      const topVideo = getTopmostVideoClipAtTime(clips, operationsByClip, time)
-      if (topVideo) return topVideo
-      const candidates = clips.filter((clip) => {
-        const range = getClipRange(clip)
-        if (!range || range.visibleDuration <= 0) return false
-        return time >= range.start && time < range.end
-      })
-      if (candidates.length === 0) return null
-      return candidates[0]
-    },
-    [clips, operationsByClip, getClipRange]
-  )
-
-  const findNextClipAfter = useCallback(
-    (time: number) => {
-      if (clips.length === 0) return null
-      const EPS = 0.0005
-      let best: TimelineClip | null = null
-      let bestStart = Infinity
-      clips.forEach((clip) => {
-        const range = getClipRange(clip)
-        if (!range || range.visibleDuration <= 0) return
-        if (range.start < time - EPS) return
-        const sameStart = Math.abs(range.start - bestStart) <= EPS
-        if (
-          !best ||
-          range.start < bestStart - EPS ||
-          (sameStart &&
-            ((best.track !== 'video' && clip.track === 'video') ||
-              (clip.track === best.track && clip.trackIndex < best.trackIndex) ||
-              (clip.track === best.track &&
-                clip.trackIndex === best.trackIndex &&
-                clip.id.localeCompare(best.id) < 0)))
-        ) {
-          best = clip
-          bestStart = range.start
-        }
-      })
-      if (Number.isFinite(bestStart)) {
-        const topVideo = getTopmostVideoClipAtTime(clips, operationsByClip, bestStart)
-        if (topVideo) return topVideo
-      }
-      return best
-    },
-    [clips, operationsByClip, getClipRange]
-  )
-
-  const findActiveTransitionAtTime = useCallback((time: number) => {
-    let active: ReturnType<typeof getTimelineTransitionTiming> = null
-    for (const transition of transitions) {
-      const timing = getTimelineTransitionTiming(transition, clips, operationsByClip)
-      if (!timing || time < timing.start || time >= timing.end) continue
-      if (
-        !active ||
-        timing.trackIndex > active.trackIndex ||
-        (timing.trackIndex === active.trackIndex && timing.start > active.start)
-      ) active = timing
-    }
-    return active
-  }, [clips, operationsByClip, transitions])
-
-  const findPreparedTransitionAtTime = useCallback((time: number, lead = 1.25) => {
-    let prepared: TimelineTransitionTiming | null = null
-    for (const transition of transitions) {
-      const timing = getTimelineTransitionTiming(transition, clips, operationsByClip)
-      if (!timing || time < timing.start - lead || time > timing.end) continue
-      if (!prepared || timing.start < prepared.start) prepared = timing
-    }
-    return prepared
-  }, [clips, operationsByClip, transitions])
-
-  const findNextTransitionAtTime = useCallback((time: number) => {
-    let next: TimelineTransitionTiming | null = null
-    for (const transition of transitions) {
-      const timing = getTimelineTransitionTiming(transition, clips, operationsByClip)
-      if (!timing || timing.end < time) continue
-      if (!next || timing.start < next.start) next = timing
-    }
-    return next
-  }, [clips, operationsByClip, transitions])
-
-  const findUpcomingVideoCutAtTime = useCallback((
-    time: number,
-    lead = 1.25
-  ): TransitionCut | null => {
-    const EPS = 0.0005
-    let upcoming: TransitionCut | null = null
-    for (const cut of getEligibleTransitionCuts(clips, operationsByClip)) {
-      if (time < cut.leftRange.start - EPS || time > cut.boundary + EPS) continue
-      if (cut.boundary - time > lead) continue
-      if (transitions.some((transition) =>
-        transition.leftClipId === cut.left.id && transition.rightClipId === cut.right.id
-      )) continue
-
-      // Only prime a cut that really owns the visible top layer on both sides.
-      // A same-track edit hidden underneath another video must not steal the
-      // main decoder when the playhead reaches its boundary.
-      const beforeProbe = Math.max(
-        cut.leftRange.start,
-        Math.min(time, cut.boundary - EPS)
-      )
-      const visibleBefore = getTopmostVideoClipAtTime(clips, operationsByClip, beforeProbe)
-      const visibleAfter = getTopmostVideoClipAtTime(clips, operationsByClip, cut.boundary + EPS)
-      if (visibleBefore?.id !== cut.left.id || visibleAfter?.id !== cut.right.id) continue
-      if (!upcoming || cut.boundary < upcoming.boundary) upcoming = cut
-    }
-    return upcoming
-  }, [clips, operationsByClip, transitions])
+  const {
+    activeClip: findClipAtTime,
+    nextClip: findNextClipAfter,
+    activeTransition: findActiveTransitionAtTime,
+    preparedTransition: findPreparedTransitionAtTime,
+    nextTransition: findNextTransitionAtTime,
+    upcomingCut: findUpcomingVideoCutAtTime
+  } = timeline
 
   const getPlaybackPath = useCallback((clip: TimelineClip): string => {
     return clip.mediaInfo.playbackPath || clip.filePath
@@ -279,6 +175,7 @@ export function useVideoPlayer() {
 
   const { resumeAudioContext, syncAudioForTime, stopAllAudio } = useAudioPlaybackEngine({
     clips,
+    clipsAt: timeline.clipsAt,
     operationsByClip,
     audioFades,
     getClipRange,
@@ -304,6 +201,14 @@ export function useVideoPlayer() {
     syncVideoBufferPlaybackRate(activeVideoBufferRef.current, clipId)
   }, [syncVideoBufferPlaybackRate])
 
+  const playBuffer = useCallback((video: HTMLVideoElement, index: VideoBufferIndex, pending: PendingVideoSeek) => {
+    void video.play().catch(() => {
+      // An interrupted play() can reject after a more recent source switch.
+      if (playingRef.current && bufferClipIdsRef.current[index] === pending.clipId &&
+        !pendingVideoSeeksRef.current.has(index)) pendingVideoSeeksRef.current.set(index, pending)
+    })
+  }, [])
+
   const seekVideoBuffer = useCallback((
     index: VideoBufferIndex,
     clip: TimelineClip,
@@ -318,12 +223,25 @@ export function useVideoPlayer() {
     const video = getVideoBuffer(index)
     const pending: PendingVideoSeek = { clipId: clip.id, mediaTime: localTime, autoPlay }
     commitVideoBufferClipId(index, clip.id)
+    if (isImagePath(clip.filePath)) {
+      // Stills are presented by <img>. Never feed them to a video decoder or
+      // use the previous assignment's stale media clock as their playhead.
+      pendingVideoSeeksRef.current.delete(index)
+      if (video?.src) {
+        video.pause()
+        video.removeAttribute('src')
+        video.load()
+      }
+      return
+    }
     pendingVideoSeeksRef.current.set(index, pending)
     if (!video) return
 
     syncVideoBufferPlaybackRate(index, clip.id)
     const expectedSrc = toMediaUrl(getPlaybackPath(clip))
-    const currentSrc = video.currentSrc || video.src || ''
+    // currentSrc may still point at the outgoing media while a load is
+    // pending. Avoid repeatedly resetting the just-requested decoder.
+    const currentSrc = video.src || video.currentSrc || ''
     const normalizeUrl = (url: string): string => mediaUrlToPath(url).replace(/\\/g, '/')
     const normalizedExpected = normalizeUrl(expectedSrc)
     const normalizedCurrent = normalizeUrl(currentSrc)
@@ -344,11 +262,11 @@ export function useVideoPlayer() {
       lastVideoClockRef.current = { clipId: clip.id, mediaTime: localTime }
     }
     if (autoPlay) {
-      void video.play().catch(() => pendingVideoSeeksRef.current.set(index, pending))
+      playBuffer(video, index, pending)
     } else {
       video.pause()
     }
-  }, [commitVideoBufferClipId, getPlaybackPath, getVideoBuffer, operationsByClip, syncVideoBufferPlaybackRate])
+  }, [commitVideoBufferClipId, getPlaybackPath, getVideoBuffer, operationsByClip, playBuffer, syncVideoBufferPlaybackRate])
 
   const seekVideoForTime = useCallback(
     (clip: NonNullable<typeof selectedClip>, timelineTime: number, autoPlay: boolean) => {
@@ -391,7 +309,7 @@ export function useVideoPlayer() {
           false,
           transitionTimelineTimeToMediaTime(timing, 'right', preparedTime)
         )
-      } else if (timelineTime < timing.start) {
+      } else if (timelineTime < timing.start && !isImagePath(timing.right.filePath)) {
         const rightVideo = getVideoBuffer(current.rightIndex)
         const expectedRight = transitionTimelineTimeToMediaTime(
           timing,
@@ -446,7 +364,7 @@ export function useVideoPlayer() {
       leftIndex,
       rightIndex
     }
-    if (leftIndex !== activeIndex || !transitionOwnsActiveVideo) {
+    if (leftIndex !== activeIndex || !transitionOwnsActiveVideo || timelineTime >= timing.start) {
       seekVideoBuffer(
         leftIndex,
         timing.left,
@@ -504,7 +422,7 @@ export function useVideoPlayer() {
 
     const syncSide = (side: 'left' | 'right', index: VideoBufferIndex): void => {
       const video = getVideoBuffer(index)
-      if (!video) return
+      if (!video || isImagePath(timing[side].filePath)) return
       const expectedMediaTime = transitionTimelineTimeToMediaTime(timing, side, timelineTime)
       const startMediaTime = transitionTimelineTimeToMediaTime(timing, side, timing.start)
       const endMediaTime = transitionTimelineTimeToMediaTime(timing, side, timing.end)
@@ -542,7 +460,6 @@ export function useVideoPlayer() {
   }, [getVideoBuffer, prepareTransitionVideoBuffers, setVideoBufferPlaybackRate])
 
   useEffect(() => {
-    if (!clips.length) return
     syncAudioForTime(currentTimeRef.current, playingRef.current)
   }, [clips, operationsByClip, syncAudioForTime])
 
@@ -553,13 +470,26 @@ export function useVideoPlayer() {
     }
   }, [])
 
+  const syncPausedFrame = useCallback((time: number) => {
+    const active = findClipAtTime(time)
+    if (!active || active.track !== 'video') return
+    const effect = findActiveTransitionAtTime(time)
+    if (effect) {
+      const ownsActive = active.id === effect.left.id || active.id === effect.right.id
+      const buffers = prepareTransitionVideoBuffers(effect, time, ownsActive)
+      if (ownsActive && buffers) {
+        activateVideoBuffer(time < effect.boundary ? buffers.leftIndex : buffers.rightIndex)
+        return
+      }
+    }
+    seekVideoForTime(active, time, false)
+  }, [findClipAtTime, findActiveTransitionAtTime, prepareTransitionVideoBuffers, activateVideoBuffer, seekVideoForTime])
+
   useEffect(() => useProjectStore.subscribe((state, previous) => {
     if (state.currentTime === previous.currentTime) return
     currentTimeRef.current = state.currentTime
-    if (playingRef.current) return
-    const active = findClipAtTime(state.currentTime)
-    if (active?.track === 'video') seekVideoRef.current?.(active, state.currentTime, false)
-  }), [findClipAtTime])
+    if (!playingRef.current) syncPausedFrame(state.currentTime)
+  }), [syncPausedFrame])
 
   useEffect(() => {
     playingRef.current = playing
@@ -583,25 +513,20 @@ export function useVideoPlayer() {
       const video = getVideoBuffer(index)
       if (!video) return
       const assignedClipId = bufferClipIdsRef.current[index]
-      if (assignedClipId && !clips.some((clip) => clip.id === assignedClipId)) {
-        commitVideoBufferClipId(index, null)
-        pendingVideoSeeksRef.current.delete(index)
+      if (!assignedClipId) return
+      const assigned = timeline.clipById.get(assignedClipId)
+      const currentSrc = video.src || video.currentSrc || ''
+      // A sibling clip can still reference the old path after this clip's
+      // proxy is ready. Validate the decoder against its assigned ID only.
+      if (assigned && (isImagePath(assigned.filePath) ||
+        normalizeUrl(currentSrc) === normalizeUrl(getPlaybackPath(assigned)))) return
+      if (video.src) {
+        video.pause()
+        video.removeAttribute('src')
+        video.load()
       }
-      const currentSrc = video.currentSrc || video.src || ''
-      if (currentSrc) {
-        const normalizedCurrent = normalizeUrl(currentSrc)
-        const hasSource = clips.some((clip) => {
-          const normalizedClip = normalizeUrl(getPlaybackPath(clip))
-          return normalizedCurrent === normalizedClip || normalizedCurrent.endsWith(normalizedClip)
-        })
-        if (!hasSource) {
-          video.pause()
-          video.removeAttribute('src')
-          video.load()
-          commitVideoBufferClipId(index, null)
-          pendingVideoSeeksRef.current.delete(index)
-        }
-      }
+      commitVideoBufferClipId(index, null)
+      pendingVideoSeeksRef.current.delete(index)
     })
 
     const activeAssignment = transitionVideoBuffersRef.current
@@ -616,14 +541,23 @@ export function useVideoPlayer() {
     }
 
     const activeNow = findClipAtTime(currentTimeRef.current)
-    if (!activeNow && playingRef.current) {
+    if (!activeNow && timelineDuration <= 0 && playingRef.current) {
       getActiveVideo()?.pause()
       stopAllAudio()
       stopTimeLoop()
       playingRef.current = false
       setPlaying(false)
     }
-  }, [clips, transitions, timelineDuration, setCurrentTime, findClipAtTime, stopAllAudio, stopTimeLoop, setPlaying, getPlaybackPath, getActiveVideo, getVideoBuffer, commitTransitionVideoBuffers, commitVideoBufferClipId])
+  }, [clips, transitions, timeline, timelineDuration, setCurrentTime, findClipAtTime, stopAllAudio, stopTimeLoop, setPlaying, getPlaybackPath, getActiveVideo, getVideoBuffer, commitTransitionVideoBuffers, commitVideoBufferClipId])
+
+  // Loop playback: once the timeline end has stopped playback, start it again
+  // on the next frame. togglePlay restarts from 0 when the playhead is at the end.
+  const restartIfLooping = useCallback(() => {
+    if (!useUiStore.getState().loop) return
+    requestAnimationFrame(() => {
+      if (!playingRef.current && useUiStore.getState().loop) togglePlayRef.current?.()
+    })
+  }, [])
 
   const commitTimelineTime = useCallback(
     (time: number) => {
@@ -659,6 +593,7 @@ export function useVideoPlayer() {
         playingRef.current = false
         stopAllAudio()
         stopTimeLoop()
+        if (timelineDuration > 0) restartIfLooping()
         return
       }
 
@@ -736,15 +671,19 @@ export function useVideoPlayer() {
         return
       }
       activeTransitionClockRef.current = null
-      if (active && active.track === 'video') {
-        if (video && video.paused) {
+      if (active?.track === 'video') {
+        const still = isImagePath(active.filePath)
+        const wrongClip = bufferClipIdsRef.current[activeVideoBufferRef.current] !== active.id
+        if (wrongClip || (!still && video?.paused)) {
           seekVideo(active, timelineTime, true)
-          animFrameRef.current = requestAnimationFrame(tick)
-          return
+          if (!still) {
+            animFrameRef.current = requestAnimationFrame(tick)
+            return
+          }
         }
       }
 
-      if (video && !video.paused && active && active.track === 'video') {
+      if (video && !video.paused && active?.track === 'video' && !isImagePath(active.filePath)) {
         syncVideoRate(active.id)
         const range = getClipRange(active)
         if (!range) return
@@ -789,24 +728,7 @@ export function useVideoPlayer() {
         return
       }
 
-      if (active && active.track === 'audio') {
-        lastVideoClockRef.current = null
-        const range = getClipRange(active)
-        if (!range) return
-        const nextTime = timelineTime + delta
-        if (nextTime >= range.end - 0.0001) {
-          // Keep timeline moving linearly; do not jump over gaps.
-          commitTimelineTime(nextTime)
-          syncAudio(nextTime, true)
-          animFrameRef.current = requestAnimationFrame(tick)
-          return
-        }
-        commitTimelineTime(nextTime)
-        syncAudio(nextTime, true)
-        animFrameRef.current = requestAnimationFrame(tick)
-        return
-      }
-
+      // Audio, stills, empty spans and the final title all use the wall clock.
       const nextTime = timelineTime + delta
       lastVideoClockRef.current = null
       commitTimelineTime(nextTime)
@@ -835,8 +757,16 @@ export function useVideoPlayer() {
     syncVideoBufferPlaybackRate,
     syncTransitionVideoBuffers,
     timelineDuration,
-    operationsByClip
+    operationsByClip,
+    restartIfLooping
   ])
+
+  // Rebind the running frame loop when a clip edit or proxy swap replaces
+  // the immutable timeline. Never let the previous snapshot drive the clock.
+  useEffect(() => {
+    if (playingRef.current) startTimeLoop()
+    return stopTimeLoop
+  }, [startTimeLoop, stopTimeLoop])
 
   // Play / pause
   const togglePlay = useCallback(() => {
@@ -918,6 +848,8 @@ export function useVideoPlayer() {
     resumeAudioContext,
     timelineDuration
   ])
+
+  togglePlayRef.current = togglePlay
 
   // Seek to specific time
   const seekTo = useCallback(
@@ -1015,8 +947,8 @@ export function useVideoPlayer() {
           mediaTime: pending.mediaTime
         }
       }
-      if (pending.autoPlay) {
-        void video.play().catch(() => pendingVideoSeeksRef.current.set(index, pending))
+      if (pending.autoPlay && playingRef.current && index === activeVideoBufferRef.current) {
+        playBuffer(video, index, pending)
         setPlaying(true)
         startTimeLoop()
       }
@@ -1025,18 +957,15 @@ export function useVideoPlayer() {
 
     if (index !== activeVideoBufferRef.current) return
     const active = findClipAtTime(currentTimeRef.current)
-    if (active?.track !== 'video' || bufferClipIdsRef.current[index] !== active.id) return
+    if (active?.track !== 'video' || isImagePath(active.filePath) || bufferClipIdsRef.current[index] !== active.id) return
     const targetTime = timelineTimeToMediaTime(active, operationsByClip, currentTimeRef.current)
     if (Number.isFinite(targetTime)) video.currentTime = targetTime
-  }, [findClipAtTime, getVideoBuffer, setPlaying, startTimeLoop, operationsByClip])
+  }, [findClipAtTime, getVideoBuffer, playBuffer, setPlaying, startTimeLoop, operationsByClip])
 
   // Keep paused video frame in sync when source/clip structure changes.
   useEffect(() => {
-    if (playingRef.current) return
-    const active = findClipAtTime(currentTimeRef.current)
-    if (!active || active.track !== 'video') return
-    seekVideoForTime(active, currentTimeRef.current, false)
-  }, [clips, operationsByClip, findClipAtTime, seekVideoForTime])
+    if (!playingRef.current) syncPausedFrame(currentTimeRef.current)
+  }, [playing, syncPausedFrame])
 
   // Prime the next incoming source while it is off-screen. The active decoder
   // is never repointed at a transition boundary; buffers rotate instead.
@@ -1060,14 +989,10 @@ export function useVideoPlayer() {
 
   // Handle video ended
   const onEnded = useCallback((index: VideoBufferIndex = 0) => {
-    if (index !== activeVideoBufferRef.current) return
+    if (!playingRef.current || index !== activeVideoBufferRef.current ||
+      pendingVideoSeeksRef.current.has(index)) return
     const boundaryAssignment = transitionVideoBuffersRef.current
-    const assignedTransition = boundaryAssignment
-      ? transitions.find((transition) => transition.id === boundaryAssignment.transitionId)
-      : null
-    const boundaryTransition = assignedTransition
-      ? getTimelineTransitionTiming(assignedTransition, clips, operationsByClip)
-      : null
+    const boundaryTransition = boundaryAssignment ? timeline.byId.get(boundaryAssignment.transitionId) : null
     if (
       boundaryTransition &&
       boundaryAssignment?.transitionId === boundaryTransition.transition.id &&
@@ -1092,7 +1017,8 @@ export function useVideoPlayer() {
       return
     }
     const active = findClipAtTime(currentTimeRef.current)
-    if (!active || active.track !== 'video') return
+    if (!active || active.track !== 'video' || isImagePath(active.filePath) ||
+      bufferClipIdsRef.current[index] !== active.id) return
     const range = getClipRange(active)
     if (!range) return
     const safeEnd = timelineDuration > 0 ? Math.max(0, timelineDuration - 0.0001) : 0
@@ -1102,12 +1028,13 @@ export function useVideoPlayer() {
     setCurrentTime(target)
     const immediateNextClip = findClipAtTime(target + 0.001)
     const nextClip = immediateNextClip || findNextClipAfter(target + 0.001)
-    if (!nextClip) {
+    if (!nextClip && target >= safeEnd) {
       setPlaying(false)
       playingRef.current = false
       stopAllAudio()
       stopTimeLoop()
       syncAudioForTime(target, false)
+      restartIfLooping()
       return
     }
     if (immediateNextClip?.track === 'video') {
@@ -1115,7 +1042,7 @@ export function useVideoPlayer() {
     }
     syncAudioForTime(target, true)
   }, [
-    clips,
+    timeline,
     findClipAtTime,
     findNextClipAfter,
     getClipRange,

@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { setPreferences } from './ui-settings.mjs'
 
 /** Reuse the packaged-app CDP connection and its isolated synthetic project. */
 export async function checkEditorWorkflow(cdp, projectPath, screenshotPath) {
@@ -7,15 +8,6 @@ export async function checkEditorWorkflow(cdp, projectPath, screenshotPath) {
     const event = { code, key: keyValue, windowsVirtualKeyCode: virtualKey, modifiers }
     await cdp.send('Input.dispatchKeyEvent', { ...event, type: 'rawKeyDown' })
     await cdp.send('Input.dispatchKeyEvent', { ...event, type: 'keyUp' })
-  }
-  const clickLabel = async (label) => {
-    const clicked = await cdp.evaluate(`(() => {
-      const element = [...document.querySelectorAll('button')].find((item) => item.getAttribute('aria-label') === ${JSON.stringify(label)})
-      if (!element) return false
-      element.click()
-      return true
-    })()`)
-    if (!clicked) throw new Error(`Missing button: ${label}`)
   }
   const time = `Number(document.querySelector('[data-preview-timeline-time]')?.dataset.previewTimelineTime || 0)`
   await cdp.evaluate(`document.querySelector('button[aria-label="暂停"], button[aria-label="Pause"]')?.click()`)
@@ -28,8 +20,7 @@ export async function checkEditorWorkflow(cdp, projectPath, screenshotPath) {
   await cdp.capture(screenshotPath.replace(/\.png$/i, '-shortcuts-dark.png'))
   await key('Escape', 'Escape', 27)
   await cdp.waitFor(`!document.querySelector('[role="dialog"]')`)
-  await clickLabel('Switch to English')
-  await clickLabel('Switch to light mode')
+  await setPreferences(cdp, { theme: 'light', language: 'en' })
   await focusTimeline()
   await key('F1', 'F1', 112)
   await cdp.waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('Delete and close gaps')`)
@@ -37,8 +28,7 @@ export async function checkEditorWorkflow(cdp, projectPath, screenshotPath) {
   await cdp.capture(screenshotPath.replace(/\.png$/i, '-shortcuts-light.png'))
   await key('Escape', 'Escape', 27)
   await cdp.waitFor(`!document.querySelector('[role="dialog"]')`)
-  await clickLabel('Switch to dark mode')
-  await clickLabel('切换为中文')
+  await setPreferences(cdp, { theme: 'dark', language: 'zh' })
   await focusTimeline()
   await key('KeyA', 'a', 65, 2)
   await cdp.waitFor(`document.querySelectorAll('[data-timeline-clip][data-selected="true"]').length === 2`)
@@ -76,7 +66,7 @@ export async function checkEditorWorkflow(cdp, projectPath, screenshotPath) {
   await key('KeyS', 's', 83, 2)
   await cdp.waitFor(`document.body.innerText.includes('项目已保存')`)
   const saved = JSON.parse(await readFile(projectPath, 'utf8'))
-  if (saved.clips.length !== 0 || saved.currentTime !== 0) throw new Error('Empty timeline did not persist correctly')
+  if (saved.clips.length !== 0 || saved.currentTime !== 0 || saved.subtitles?.length) throw new Error('Empty timeline did not persist correctly')
   await key('KeyZ', 'z', 90, 2)
   await cdp.waitFor(`document.querySelectorAll('[data-timeline-clip]').length === 2`)
   const errors = cdp.events.filter((event) => event.method === 'Runtime.exceptionThrown')

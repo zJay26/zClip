@@ -31,6 +31,7 @@
     "prepare:ffmpeg": "node ./scripts/prepare-ffmpeg.mjs",
     "check:native": "node ./scripts/check-native-tools.mjs",
     "check:packaged": "node ./scripts/check-packaged-app.mjs",
+    "check:agent": "node ./scripts/check-agent-workflow.mjs",
     "check:transition-ui": "node ./scripts/check-transition-ui.mjs",
     "check:editor-ui": "node ./scripts/check-transition-ui.mjs --editor-workflow-only",
     "docs:assets": "node ./scripts/capture-readme-assets.mjs",
@@ -122,6 +123,10 @@
       "THIRD_PARTY_NOTICES.md"
     ],
     "extraResources": [
+      {
+        "from": "scripts/zclip-mcp-stdio.mjs",
+        "to": "mcp/zclip-mcp-stdio.mjs"
+      },
       {
         "from": "build/zClip.ico",
         "to": "zClip.ico"

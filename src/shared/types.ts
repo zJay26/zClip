@@ -4,7 +4,17 @@
 // ============================================================
 
 /** 支持的媒体操作类型 */
-export type OperationType = 'trim' | 'speed' | 'volume' | 'pitch' | 'transform' | 'fade'
+export type OperationType = 'trim' | 'speed' | 'volume' | 'pitch' | 'transform' | 'fade' | 'privacy'
+
+/** Region coordinates are percentages of the untransformed source. */
+export interface PrivacyParams {
+  mode: 'mosaic' | 'blur'
+  x: number
+  y: number
+  width: number
+  height: number
+  strength: number
+}
 
 export interface TrimParams {
   startTime: number // seconds
@@ -24,6 +34,7 @@ export interface PitchParams {
 }
 
 export type FitMode = 'contain' | 'cover' | 'stretch'
+export type ProxyMode = 'compatibility' | 'auto' | '720p' | '540p'
 
 export interface TransformParams {
   fit: FitMode
@@ -80,6 +91,7 @@ export type OperationParams =
   | PitchParams
   | TransformParams
   | FadeParams
+  | PrivacyParams
 
 /** 统一的媒体操作抽象 — 所有编辑行为都可描述为此结构 */
 interface OperationBase<T extends OperationType, P extends OperationParams> {
@@ -96,6 +108,7 @@ export type TypedMediaOperation =
   | OperationBase<'pitch', PitchParams>
   | OperationBase<'transform', TransformParams>
   | OperationBase<'fade', FadeParams>
+  | OperationBase<'privacy', PrivacyParams>
 
 /**
  * 可编辑操作保留宽类型以支持通用 patch API；在解析、导出等边界使用
@@ -131,6 +144,7 @@ export interface TimelineClip {
 
 /** ffprobe 解析出的媒体信息 */
 export interface MediaInfo {
+  isImage?: boolean
   duration: number    // seconds
   containerFormat?: string
   width: number
@@ -224,7 +238,53 @@ export interface ExportRange {
   endTime: number
 }
 
+export interface SubtitleWord {
+  text: string
+  startTime: number
+  endTime: number
+  confidence?: number
+}
+
+export interface TitleStyle {
+  x: number
+  y: number
+  fontSize: number
+  fontColor: string
+  backgroundColor: string
+  backgroundOpacity: number
+  bold: boolean
+}
+
+export interface SubtitleCue {
+  title?: TitleStyle
+  id: string
+  startTime: number
+  endTime: number
+  text: string
+  speaker?: string
+  clipId?: string
+  words?: SubtitleWord[]
+}
+
+export type SubtitlePosition = 'bottom' | 'center' | 'top'
+export type SubtitleExportMode = 'burn_in' | 'soft' | 'none'
+
+export interface SubtitleStyle {
+  fontFamily: string
+  fontSize: number
+  fontColor: string
+  backgroundColor: string
+  backgroundOpacity: number
+  outlineColor: string
+  outlineWidth: number
+  position: SubtitlePosition
+  marginV: number
+}
+
 export interface ExportOptions {
+  /** Decimal megabytes. Committed files must not exceed this upper bound. */
+  targetSizeMB?: number
+  subtitleMode?: SubtitleExportMode
   format: ExportFormat
   resolution: ResolutionPreset
   quality: QualityPreset
@@ -237,6 +297,8 @@ export interface ExportOptions {
 }
 
 export interface TimelineExportPayload {
+  subtitles?: SubtitleCue[]
+  subtitleStyle?: SubtitleStyle
   clips: TimelineClip[]
   operationsByClip: Record<string, MediaOperation[]>
   transitions?: TimelineTransition[]
@@ -246,7 +308,12 @@ export interface TimelineExportPayload {
 
 /** 导出进度 */
 export interface ProjectData {
-  schemaVersion: 1
+  boundSubtitleSources?: SubtitleCue[]
+  createdWith?: string
+  minReaderVersion?: number
+  subtitles?: SubtitleCue[]
+  subtitleStyle?: SubtitleStyle
+  schemaVersion: 1 | 2
   savedAt: string
   clips: TimelineClip[]
   operationsByClip: Record<string, MediaOperation[]>
@@ -279,8 +346,41 @@ export interface CacheStats {
 
 export type AppCloseDecision = 'close' | 'cancel'
 
+/** 窗口外观偏好；system 跟随操作系统 */
+export type WindowThemePreference = 'dark' | 'light' | 'system'
+
 /** IPC channel 名称常量 */
 export const IPC_CHANNELS = {
+  AGENT_GET_SETTINGS: 'agent:get-settings',
+  AGENT_UPDATE_SETTINGS: 'agent:update-settings',
+  AGENT_GET_MCP_STATUS: 'agent:get-mcp-status',
+  AGENT_STATUS_CHANGED: 'agent:status-changed',
+  AGENT_ROTATE_MCP_TOKEN: 'agent:rotate-mcp-token',
+  AGENT_ADD_ALLOWED_DIRECTORY: 'agent:add-allowed-directory',
+  AGENT_REMOVE_ALLOWED_DIRECTORY: 'agent:remove-allowed-directory',
+  AGENT_GET_MCP_CLIENT_CONFIGS: 'agent:get-mcp-client-configs',
+  AGENT_COPY_MCP_CLIENT_CONFIG: 'agent:copy-mcp-client-config',
+  AGENT_SET_ASSISTANT_API_KEY: 'agent:set-assistant-api-key',
+  AGENT_RUN_ASSISTANT: 'agent:run-assistant',
+  AGENT_CANCEL_ASSISTANT: 'agent:cancel-assistant',
+  AGENT_TEST_ASSISTANT: 'agent:test-assistant',
+  AGENT_CLEAR_ASSISTANT_API_KEY: 'agent:clear-assistant-api-key',
+  AGENT_DETECT_TRANSCRIPTION_ENGINES: 'agent:detect-transcription-engines',
+  AGENT_PICK_TRANSCRIPTION_BINARY: 'agent:pick-transcription-binary',
+  AGENT_PICK_TRANSCRIPTION_MODEL: 'agent:pick-transcription-model',
+  AGENT_TRANSCRIBE_MEDIA: 'agent:transcribe-media',
+  AGENT_GET_TRANSCRIPT: 'agent:get-transcript',
+  AGENT_SEARCH_TRANSCRIPT: 'agent:search-transcript',
+  SUBTITLE_IMPORT: 'subtitle:import-file',
+  SUBTITLE_EXPORT: 'subtitle:export-file',
+  AGENT_ANALYZE_SILENCE: 'agent:analyze-silence',
+  AGENT_ANALYZE_LOUDNESS: 'agent:analyze-loudness',
+  AGENT_DETECT_SCENES: 'agent:detect-scenes',
+  AGENT_EXTRACT_FRAMES: 'agent:extract-frames',
+  AGENT_COMMAND_REQUEST: 'agent:command-request',
+  AGENT_COMMAND_CANCEL: 'agent:command-cancel',
+  AGENT_COMMAND_RESPONSE: 'agent:command-response',
+  AGENT_ACTIVITY: 'agent:activity',
   // Media
   OPEN_FILE: 'media:open-file',
   AUTHORIZE_DROPPED_FILES: 'media:authorize-dropped-files',
@@ -293,6 +393,7 @@ export const IPC_CHANNELS = {
   APP_CLOSE_REQUEST: 'app:close-request',
   APP_CLOSE_RESPONSE: 'app:close-response',
   RENDERER_READY: 'app:renderer-ready',
+  APP_SET_WINDOW_THEME: 'app:set-window-theme',
   UPDATE_GET_STATE: 'update:get-state',
   UPDATE_STATE: 'update:state',
   UPDATE_SET_AUTO_CHECK: 'update:set-auto-check',
@@ -313,10 +414,13 @@ export const IPC_CHANNELS = {
   PROJECT_CLEAR_AUTOSAVE: 'project:clear-autosave',
   // Export
   EXPORT_START: 'export:start',
+  EXPORT_BATCH: 'export:batch',
+  EXPORT_BATCH_ITEM: 'export:batch-item',
   EXPORT_PROGRESS: 'export:progress',
   EXPORT_COMPLETE: 'export:complete',
   EXPORT_ERROR: 'export:error',
   EXPORT_CANCEL: 'export:cancel',
+  EXPORT_REVEAL_LAST: 'export:reveal-last',
   // Dialog
   SHOW_SAVE_DIALOG: 'dialog:save',
   SHOW_OPEN_DIALOG: 'dialog:open',

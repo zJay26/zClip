@@ -5,11 +5,12 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkEditorWorkflow } from './check-editor-workflow-ui.mjs'
+import { checkExportWorkflow } from './check-export-workflow-ui.mjs'
 import { checkUpdateUi } from './check-update-ui.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 const rootDir = path.resolve(path.dirname(__filename), '..')
-const appPath = path.join(rootDir, 'release', 'win-unpacked', 'zClip.exe')
+const appPath = path.resolve(rootDir, process.env.ZCLIP_PACKAGED_DIR || 'release/win-unpacked', 'zClip.exe')
 const ffmpegPath = path.join(rootDir, 'build', 'ffmpeg', 'ffmpeg.exe')
 const screenshotPath = process.env.ZCLIP_TRANSITION_QA_SCREENSHOT ||
   path.join(tmpdir(), 'zclip-transition-ui-qa.png')
@@ -278,6 +279,7 @@ async function main() {
     }
     console.log('Transition UI QA: project loaded')
     await checkUpdateUi(cdp, profileDir, screenshotPath)
+    await checkExportWorkflow(cdp, projectPath, screenshotPath)
     if (process.argv.includes('--editor-workflow-only')) {
       await checkEditorWorkflow(cdp, projectPath, screenshotPath)
       await cdp.capture(screenshotPath)

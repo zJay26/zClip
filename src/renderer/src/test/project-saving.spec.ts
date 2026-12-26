@@ -86,6 +86,38 @@ describe('project save lifecycle', () => {
     expect(api.saveProjectFile).not.toHaveBeenCalled()
   })
 
+  test('a timed-out save cannot write after the picker returns', async () => {
+    const picker = deferred<string>()
+    api.showProjectSaveDialog.mockReturnValue(picker.promise)
+    const controller = new AbortController()
+    useProjectStore.getState().setProjectSettings({ frameRate: 24 })
+    const save = useProjectStore.getState().saveProject({ signal: controller.signal })
+    await Promise.resolve()
+    controller.abort()
+    picker.resolve('D:/cancelled.zclip')
+    expect(await save).toBe(false)
+    expect(api.saveProjectFile).not.toHaveBeenCalled()
+    expect(useProjectStore.getState().projectDirty).toBe(true)
+    expect(await useProjectStore.getState().saveProject({ signal: controller.signal })).toBe(false)
+    expect(api.showProjectSaveDialog).toHaveBeenCalledTimes(1)
+  })
+
+  test('cancellation does not discard a coalesced manual save', async () => {
+    const picker = deferred<string>()
+    api.showProjectSaveDialog.mockReturnValue(picker.promise)
+    const controller = new AbortController()
+    const agent = useProjectStore.getState().saveProject({ signal: controller.signal })
+    const manual = useProjectStore.getState().saveProject()
+    await Promise.resolve()
+    controller.abort()
+    picker.resolve('D:/manual.zclip')
+    expect(await agent).toBe(false)
+    expect(await manual).toBe(true)
+    expect(api.showProjectSaveDialog).toHaveBeenCalledTimes(1)
+    expect(api.saveProjectFile).toHaveBeenCalledTimes(1)
+    expect(useProjectStore.getState().projectFilePath).toBe('D:/manual.zclip')
+  })
+
   test('write failure keeps dirty state and allows retry', async () => {
     useProjectStore.getState().setProjectSettings({ frameRate: 24 })
     api.saveProjectFile.mockRejectedValueOnce(new Error('disk full'))

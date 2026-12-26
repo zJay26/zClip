@@ -4,16 +4,26 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react'
 import { useProjectStore } from '../../stores/project-store'
+import { commitProjectDrafts } from '../../stores/project-drafts'
+import { refreshPlaybackProxies } from '../../lib/playback-proxy'
 import { useShallow } from 'zustand/react/shallow'
 import VideoPreview from '../Preview/VideoPreview'
 import Timeline from '../Timeline/Timeline'
 import { useVideoPlayer } from '../../hooks/useVideoPlayer'
 import TopToolbar from './TopToolbar'
+import AgentActivityDrawer from '../Agent/AgentActivityDrawer'
+import AgentCommandBar from '../Agent/AgentCommandBar'
+import { useAgentUiStore } from '../../stores/agent-ui-store'
 import ShortcutHelp from './ShortcutHelp'
 import { getAdjacentClipBoundary } from '../../stores/timeline-editing'
 import InspectorPanel from './InspectorPanel'
 import OverlayStack from './OverlayStack'
-import { Button, Dialog } from '../ui'
+import { Button, ConfirmDialog, Dialog, type ConfirmRequest } from '../ui'
+import SettingsDialog, { type SettingsPage } from './SettingsDialog'
+import UpdateControl from './UpdateControl'
+import WelcomeScreen from './WelcomeScreen'
+import { useUiStore } from '../../stores/ui-store'
+import { togglePreviewFullscreen } from '../../lib/preview-fullscreen'
 import { clamp } from '../../lib/utils'
 import {
   hasBlockingKeyboardLayer,
@@ -33,13 +43,13 @@ interface LayoutSizeState {
 const LAYOUT_STORAGE_KEY = 'zclip.layout.sizes.v2'
 const LEGACY_LAYOUT_STORAGE_KEY = 'zclip.layout.sizes.v1'
 const DEFAULT_LAYOUT_SIZES: LayoutSizeState = {
-  inspectorWidth: 310,
-  timelineHeight: 260
+  inspectorWidth: 320,
+  timelineHeight: 272
 }
 const INSPECTOR_MIN_WIDTH = 240
 const INSPECTOR_MAX_WIDTH = 520
 const PREVIEW_MIN_WIDTH = 380
-const TIMELINE_MIN_HEIGHT = 170
+const TIMELINE_MIN_HEIGHT = 180
 const TIMELINE_MAX_HEIGHT = 520
 const PREVIEW_MIN_HEIGHT = 230
 const TRANSITION_DRAG_MIME = 'application/x-zclip-transition'
@@ -110,6 +120,7 @@ function readLayoutSizes(): LayoutSizeState {
 
 const AppLayout: React.FC = () => {
   const { t } = usePreferences()
+  const hasSubtitles = useProjectStore(state => state.subtitles.length > 0)
   const {
     clips,
     sourceFile,
@@ -192,15 +203,26 @@ const AppLayout: React.FC = () => {
     historyFuture: state.historyFuture
   })))
 
+  const loadingProject = useProjectStore(state => state.loadingProject)
   const [showExport, setShowExport] = useState(false)
   const [autosavePrompt, setAutosavePrompt] = useState<ProjectData | null>(null)
   const [closePrompt, setClosePrompt] = useState(false)
   const [closeSaving, setCloseSaving] = useState(false)
   const [showHelp, setShowHelp] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsPage, setSettingsPage] = useState<SettingsPage>('general')
+  const openAiSettings = () => {
+    setSettingsPage('ai')
+    setSettingsOpen(true)
+  }
+  const [updateOpen, setUpdateOpen] = useState(false)
+  const [updateAvailable, setUpdateAvailable] = useState(false)
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null)
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
   const [layoutSizes, setLayoutSizes] = useState<LayoutSizeState>(readLayoutSizes)
   const resizeCleanupRef = useRef<(() => void) | null>(null)
   const exportButtonRef = useRef<HTMLButtonElement>(null)
+  const settingsButtonRef = useRef<HTMLButtonElement>(null)
   const closeResolverRef = useRef<((decision: AppCloseDecision) => void) | null>(null)
   const spaceShortcutActiveRef = useRef(false)
 
@@ -219,17 +241,40 @@ const AppLayout: React.FC = () => {
   const frameStep = 1 / Math.max(1, projectSettings.frameRate ?? mediaInfo?.fps ?? 30)
 
   const newProject = useCallback(() => {
-    if (useProjectStore.getState().projectDirty && !window.confirm(translate('新建项目会放弃当前未保存的更改，是否继续？', 'Creating a new project will discard unsaved changes. Continue?'))) return
-    void clearAutosave()
-      .then(() => {
-        reset()
-        showToast(translate('已新建空项目', 'New empty project created'), 'success')
-      })
-      .catch((error) => {
-        showToast(error instanceof Error
-          ? translate(`无法清理旧自动保存：${error.message}`, `Could not clear the previous autosave: ${error.message}`)
-          : translate('无法清理旧自动保存', 'Could not clear the previous autosave'), 'error')
-      })
+    if (!commitProjectDrafts()) return
+    const { documentId, documentRevision } = useProjectStore.getState()
+    const unchanged = () => {
+      if (!commitProjectDrafts()) return false
+      const current = useProjectStore.getState()
+      if (current.documentId === documentId && current.documentRevision === documentRevision) return true
+      showToast(translate('项目已变化，保留了当前编辑', 'Project changed. Kept the current edits.'), 'info')
+      return false
+    }
+    const create = (): void => {
+      if (!unchanged()) return
+      void clearAutosave()
+        .then(() => {
+          if (!unchanged()) return
+          reset()
+          showToast(translate('已新建空项目', 'New empty project created'), 'success')
+        })
+        .catch((error) => {
+          showToast(error instanceof Error
+            ? translate(`无法清理旧自动保存：${error.message}`, `Could not clear the previous autosave: ${error.message}`)
+            : translate('无法清理旧自动保存', 'Could not clear the previous autosave'), 'error')
+        })
+    }
+    if (!useProjectStore.getState().projectDirty) {
+      create()
+      return
+    }
+    setConfirmRequest({
+      title: translate('放弃未保存的更改？', 'Discard unsaved changes?'),
+      description: translate('新建项目会放弃当前未保存的更改，此操作无法撤销。', 'Creating a new project discards the current unsaved changes. This cannot be undone.'),
+      confirmLabel: translate('放弃并新建', 'Discard and create'),
+      danger: true,
+      onConfirm: create
+    })
   }, [clearAutosave, reset, showToast])
 
   useEffect(() => {
@@ -315,13 +360,24 @@ const AppLayout: React.FC = () => {
   // ---- Keyboard shortcuts ----
   useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
-      if (e.isComposing || hasBlockingKeyboardLayer()) return
+      if (e.isComposing) return
+      if (e.code === 'Escape' && useProjectStore.getState().loadingProject) {
+        e.preventDefault()
+        useProjectStore.getState().cancelProjectLoad()
+        return
+      }
+      if (hasBlockingKeyboardLayer()) return
       if (e.code === 'F1') {
         e.preventDefault()
         setShowHelp(true)
         return
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (e.code === 'KeyK' && !e.shiftKey && !isTextEditingTarget(e.target)) {
+          e.preventDefault()
+          if (!e.repeat && !loading && !merging) useAgentUiStore.setState({ commandBarOpen: true })
+          return
+        }
         if ((loading || merging) && (e.code === 'KeyS' || e.code === 'KeyO' || e.code === 'KeyN')) {
           e.preventDefault()
           e.stopPropagation()
@@ -349,7 +405,13 @@ const AppLayout: React.FC = () => {
         }
         if (!loading && !merging && e.code === 'KeyE') {
           e.preventDefault()
-          if (clips.length > 0) setShowExport(true)
+          if ((clips.length || hasSubtitles) && commitProjectDrafts()) setShowExport(true)
+          return
+        }
+        if (e.code === 'Comma') {
+          e.preventDefault()
+          setSettingsPage('general')
+          setSettingsOpen(true)
           return
         }
       }
@@ -425,6 +487,17 @@ const AppLayout: React.FC = () => {
           if (isTextEditingTarget(e.target)) return
           step(5)
           break
+        case 'KeyS':
+          if (e.ctrlKey || e.metaKey || e.repeat) break
+          useUiStore.getState().toggleSnap()
+          showToast(useUiStore.getState().snapEnabled
+            ? translate('吸附已开启', 'Snapping on')
+            : translate('吸附已关闭', 'Snapping off'), 'info')
+          break
+        case 'KeyF':
+          if (e.ctrlKey || e.metaKey || e.repeat || clips.length === 0) break
+          togglePreviewFullscreen()
+          break
         case 'KeyC':
           if (e.ctrlKey || e.metaKey) {
             if (isTextEditingTarget(e.target)) return
@@ -452,7 +525,11 @@ const AppLayout: React.FC = () => {
         case 'Backspace':
           if (shouldPreserveDeleteKeys(e.target)) return
           e.preventDefault()
-          if (!e.repeat) deleteSelectedClips({ closeGap: e.shiftKey })
+          if (!e.repeat) {
+            const state = useProjectStore.getState()
+            if (state.selectedSubtitleId && !state.selectedClipIds.length) state.deleteSubtitles([state.selectedSubtitleId])
+            else deleteSelectedClips({ closeGap: e.shiftKey })
+          }
           break
         case 'ArrowLeft':
           if (shouldPreserveDirectionalKeys(e.target)) return
@@ -493,12 +570,14 @@ const AppLayout: React.FC = () => {
     merging,
     frameStep,
     clips.length,
+    hasSubtitles,
     saveProject,
     saveProjectAs,
     openProject,
     newProject,
     openFiles,
-    seekTo
+    seekTo,
+    showToast
   ])
 
   // ---- Drag & Drop ----
@@ -605,6 +684,8 @@ const AppLayout: React.FC = () => {
 
   useEffect(() => {
     const unsubscribe = window.api.onAppCloseRequest(async () => {
+      if (!commitProjectDrafts()) return 'cancel'
+      useProjectStore.getState().cancelProjectLoad()
       const state = useProjectStore.getState()
       if (!state.projectDirty) return 'close'
       try {
@@ -636,15 +717,22 @@ const AppLayout: React.FC = () => {
   useEffect(() => {
     refreshRecentProjects()
     window.api.getCacheStats().then(setCacheStats).catch(() => {})
+    const documentId = useProjectStore.getState().documentId
     window.api.getAutosave().then((data) => {
-      if (data && useProjectStore.getState().clips.length === 0 && !useProjectStore.getState().projectDirty) {
+      const current = useProjectStore.getState()
+      if (data && current.documentId === documentId && !current.loading && !current.clips.length && !current.projectDirty) {
         setAutosavePrompt(data)
       }
     }).catch(() => {})
   }, [])
 
-  const clearCaches = useCallback(async () => {
-    if (!window.confirm(translate('确定清理代理视频和时间线预览缓存吗？原始素材不会被删除。', 'Clear proxy videos and timeline preview cache? Original media will not be deleted.'))) return
+  const removeRecentProject = useCallback((filePath: string) => {
+    window.api.removeRecentProject(filePath)
+      .then((projects) => useProjectStore.setState({ recentProjects: projects }))
+      .catch(() => showToast(translate('无法更新最近项目列表', 'Could not update recent projects'), 'error'))
+  }, [showToast])
+
+  const clearCachesNow = useCallback(async () => {
     try {
       setCacheStats(await window.api.clearMediaCaches())
       useProjectStore.setState((state) => ({
@@ -656,11 +744,26 @@ const AppLayout: React.FC = () => {
           ? { ...state.mediaInfo, playbackPath: state.mediaInfo.filePath, playbackIsProxy: false }
           : null
       }))
+      void refreshPlaybackProxies()
       showToast(translate('媒体缓存已清理', 'Media cache cleared'), 'success')
     } catch {
       showToast(translate('缓存清理失败，请稍后重试', 'Could not clear the cache. Try again later.'), 'error')
     }
   }, [showToast])
+
+  const clearCaches = useCallback(() => {
+    setConfirmRequest({
+      title: translate('清理媒体缓存？', 'Clear the media cache?'),
+      description: translate('将删除代理视频和时间线预览缓存，需要时会重新生成。原始素材不会被删除。', 'Proxy videos and timeline previews are removed and regenerated when needed. Original media is never deleted.'),
+      confirmLabel: translate('清理缓存', 'Clear cache'),
+      onConfirm: () => { void clearCachesNow() }
+    })
+  }, [clearCachesNow])
+
+  // Cache size is only shown in Settings, so refresh it whenever that opens.
+  useEffect(() => {
+    if (settingsOpen) window.api.getCacheStats().then(setCacheStats).catch(() => {})
+  }, [settingsOpen])
 
   useEffect(() => {
     if (!projectDirty) return
@@ -674,7 +777,10 @@ const AppLayout: React.FC = () => {
 
   useEffect(() => {
     if (!projectDirty) return
+    const documentId = useProjectStore.getState().documentId
     const handle = window.setTimeout(() => {
+      const current = useProjectStore.getState()
+      if (current.documentId !== documentId || current.documentRevision !== documentRevision || !current.projectDirty) return
       autosaveNow().catch((error) => {
         showToast(error instanceof Error
           ? translate(`自动保存失败：${error.message}`, `Autosave failed: ${error.message}`)
@@ -692,7 +798,7 @@ const AppLayout: React.FC = () => {
 
   return (
     <div
-      className="flex flex-col h-screen bg-bg-base"
+      className="flex h-screen flex-col bg-bg-base"
       onDragOver={handleDragOver}
       onDragOverCapture={handleDragOverCapture}
       onDrop={handleDrop}
@@ -703,7 +809,7 @@ const AppLayout: React.FC = () => {
       <TopToolbar
         loading={loading}
         sourceFile={sourceFile}
-        mediaInfo={mediaInfo}
+        hasSubtitles={hasSubtitles}
         clips={clips}
         projectFilePath={projectFilePath}
         projectDirty={projectDirty}
@@ -718,32 +824,43 @@ const AppLayout: React.FC = () => {
         onSaveProject={saveProject}
         onSaveProjectAs={saveProjectAs}
         onOpenRecentProject={openProjectFromPath}
-        onClearCache={clearCaches}
-        cacheLabel={formatCacheSize(cacheStats)}
+        onOpenSettings={() => { setSettingsPage('general'); setSettingsOpen(true) }}
+        updateAvailable={updateAvailable}
         missingMediaCount={missingMediaPaths.length}
         onRelinkMissingMedia={() => { void relinkMissingMedia() }}
-        onOpenExport={() => setShowExport(true)}
+        onOpenExport={() => { if (commitProjectDrafts()) setShowExport(true) }}
         exportButtonRef={exportButtonRef}
-        onOpenHelp={() => setShowHelp(true)}
+        settingsButtonRef={settingsButtonRef}
       />
 
-      {/* ===== Main content ===== */}
-      <div className="flex min-h-0 flex-1 bg-bg-elevated">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col p-3">
-          <VideoPreview
-            videoBufferRefs={videoBufferRefs}
-            activeVideoBuffer={activeVideoBuffer}
-            videoBufferClipIds={videoBufferClipIds}
-            transitionVideoBuffers={transitionVideoBuffers}
-            onLoadedMetadata={onLoadedMetadata}
-            onEnded={onEnded}
-            togglePlay={togglePlay}
-            step={step}
-            onOpenFiles={openFiles}
-          />
+      {/* ===== Main content: floating cards separated by 8px gutters ===== */}
+      <div className="flex min-h-0 flex-1 px-2">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {!clips.length && !hasSubtitles ? (
+            <WelcomeScreen
+              loading={loading}
+              recentProjects={recentProjects}
+              onOpenFiles={openFiles}
+              onOpenProject={openProject}
+              onOpenRecentProject={openProjectFromPath}
+              onRemoveRecentProject={removeRecentProject}
+            />
+          ) : (
+            <VideoPreview
+              videoBufferRefs={videoBufferRefs}
+              activeVideoBuffer={activeVideoBuffer}
+              videoBufferClipIds={videoBufferClipIds}
+              transitionVideoBuffers={transitionVideoBuffers}
+              onLoadedMetadata={onLoadedMetadata}
+              onEnded={onEnded}
+              togglePlay={togglePlay}
+              step={step}
+              seekTo={seekTo}
+            />
+          )}
         </div>
-        {clips.length > 0 && (
-          <div className="relative min-h-0 shrink-0" style={{ width: layoutSizes.inspectorWidth }}>
+        {(clips.length > 0 || hasSubtitles) && (
+          <>
             <div
               role="separator"
               tabIndex={0}
@@ -753,7 +870,7 @@ const AppLayout: React.FC = () => {
               aria-valuemax={getInspectorMaxWidth()}
               aria-valuenow={Math.round(layoutSizes.inspectorWidth)}
               title={t('拖动调整检查器宽度，双击恢复默认', 'Drag to resize the inspector; double-click to reset')}
-              className="group absolute -left-1 top-0 z-20 h-full w-2 cursor-col-resize outline-none"
+              className="group relative w-2 shrink-0 cursor-col-resize outline-none"
               onPointerDown={(event) => beginResize('inspector', event)}
               onDoubleClick={() => setLayoutSizes((current) => ({ ...current, inspectorWidth: DEFAULT_LAYOUT_SIZES.inspectorWidth }))}
               onKeyDown={(event) => {
@@ -767,15 +884,17 @@ const AppLayout: React.FC = () => {
                 }))
               }}
             >
-              <div className="absolute left-1/2 top-0 h-full w-px -translate-x-1/2 bg-border-subtle transition-colors group-hover:bg-accent group-focus:bg-accent" />
+              <div className="absolute left-1/2 top-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-border opacity-0 transition-[opacity,background-color] group-hover:bg-accent group-hover:opacity-100 group-focus-visible:bg-accent group-focus-visible:opacity-100" />
             </div>
-            <InspectorPanel />
-          </div>
+            <div className="min-h-0 shrink-0" style={{ width: layoutSizes.inspectorWidth }}>
+              <InspectorPanel seekTo={seekTo} onOpenAiSettings={openAiSettings} />
+            </div>
+          </>
         )}
       </div>
 
       {/* ===== Bottom: Timeline ===== */}
-      {clips.length > 0 && (
+      {clips.length > 0 || hasSubtitles ? (
         <>
           <div
             role="separator"
@@ -786,7 +905,7 @@ const AppLayout: React.FC = () => {
             aria-valuemax={getTimelineMaxHeight()}
             aria-valuenow={Math.round(layoutSizes.timelineHeight)}
             title={t('拖动调整时间轴高度，双击恢复默认', 'Drag to resize the timeline; double-click to reset')}
-            className="group relative h-2 shrink-0 cursor-row-resize bg-bg-elevated outline-none"
+            className="group relative h-2 shrink-0 cursor-row-resize outline-none"
             onPointerDown={(event) => beginResize('timeline', event)}
             onDoubleClick={() => setLayoutSizes((current) => ({ ...current, timelineHeight: DEFAULT_LAYOUT_SIZES.timelineHeight }))}
             onKeyDown={(event) => {
@@ -800,17 +919,20 @@ const AppLayout: React.FC = () => {
               }))
             }}
           >
-            <div className="absolute left-3 right-3 top-1/2 h-px -translate-y-1/2 bg-border-subtle transition-colors group-hover:bg-accent group-focus:bg-accent" />
+            <div className="absolute left-1/2 top-1/2 h-1 w-10 -translate-x-1/2 -translate-y-1/2 rounded-full bg-border opacity-0 transition-[opacity,background-color] group-hover:bg-accent group-hover:opacity-100 group-focus-visible:bg-accent group-focus-visible:opacity-100" />
           </div>
           <div
-            className="min-h-0 shrink-0 bg-bg-elevated px-3 pb-3"
+            className="min-h-0 shrink-0 px-2 pb-2"
             style={{ height: layoutSizes.timelineHeight }}
           >
             <Timeline seekTo={seekTo} />
           </div>
         </>
+      ) : (
+        <div className="h-2 shrink-0" />
       )}
       <OverlayStack
+        onCancelLoad={loadingProject ? useProjectStore.getState().cancelProjectLoad : undefined}
         dragActive={dragActive}
         loading={loading}
         merging={merging}
@@ -821,6 +943,21 @@ const AppLayout: React.FC = () => {
       />
 
       <ShortcutHelp open={showHelp} onClose={() => setShowHelp(false)} />
+      <AgentActivityDrawer seekTo={seekTo} onOpenAiSettings={openAiSettings} />
+      <AgentCommandBar onOpenAiSettings={openAiSettings} />
+      <SettingsDialog
+        open={settingsOpen}
+        page={settingsPage}
+        onPageChange={setSettingsPage}
+        onClose={() => setSettingsOpen(false)}
+        originRef={settingsButtonRef}
+        cacheLabel={formatCacheSize(cacheStats)}
+        onClearCache={clearCaches}
+        updateAvailable={updateAvailable}
+        onOpenUpdates={() => { setSettingsOpen(false); setUpdateOpen(true) }}
+      />
+      <UpdateControl hideTrigger open={updateOpen} onOpenChange={setUpdateOpen} onAvailableChange={setUpdateAvailable} />
+      <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
       {autosavePrompt && (
         <Dialog
           open
@@ -846,7 +983,7 @@ const AppLayout: React.FC = () => {
               <Button
                 variant="primary"
                 onClick={() => {
-                  void recoverAutosave(autosavePrompt).then(() => setAutosavePrompt(null))
+                  void recoverAutosave(autosavePrompt).then(recovered => { if (recovered) setAutosavePrompt(null) })
                 }}
               >
                 {t('恢复', 'Restore')}

@@ -64,6 +64,12 @@ export function createDefaultOperations(duration: number): MediaOperation[] {
       type: 'fade',
       enabled: false,
       params: { fadeIn: 0, fadeOut: 0 } as FadeParams
+    },
+    {
+      id: uid(),
+      type: 'privacy',
+      enabled: false,
+      params: { mode: 'mosaic', x: 25, y: 25, width: 50, height: 50, strength: 50 }
     }
   ]
 }
@@ -82,7 +88,11 @@ export function createDefaultProjectSettings(): ProjectSettings {
 
 export function buildProjectData(state: ProjectStore): ProjectData {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
+    minReaderVersion: 2,
+    boundSubtitleSources: structuredClone(state.boundSubtitleSources),
+    subtitles: structuredClone(state.subtitles),
+    subtitleStyle: { ...state.subtitleStyle },
     savedAt: new Date().toISOString(),
     clips: structuredClone(state.clips),
     operationsByClip: structuredClone(state.operationsByClip),
@@ -147,21 +157,28 @@ export function getLinkedAudioClipId(
 }
 
 export function takeSnapshot(state: ProjectStore): ProjectSnapshot {
+  // Store actions are copy-on-write. Each history entry only owns the fields
+  // touched by that edit. IPC and file payloads remain independent deep copies.
   return {
-    clips: structuredClone(state.clips),
-    operationsByClip: structuredClone(state.operationsByClip),
-    transitions: structuredClone(state.transitions),
-    audioFades: structuredClone(state.audioFades),
+    missingMediaPaths: state.missingMediaPaths,
+    boundSubtitleSources: state.boundSubtitleSources,
+    subtitles: state.subtitles,
+    selectedSubtitleId: state.selectedSubtitleId,
+    subtitleStyle: state.subtitleStyle,
+    clips: state.clips,
+    operationsByClip: state.operationsByClip,
+    transitions: state.transitions,
+    audioFades: state.audioFades,
     selectedTransitionId: state.selectedTransitionId,
     selectedClipId: state.selectedClipId,
-    selectedClipIds: [...state.selectedClipIds],
+    selectedClipIds: state.selectedClipIds,
     lastSelectedClipId: state.lastSelectedClipId,
-    linkedGroups: { ...state.linkedGroups },
+    linkedGroups: state.linkedGroups,
     timelineDuration: state.timelineDuration,
     videoTrackCount: state.videoTrackCount,
     audioTrackCount: state.audioTrackCount,
     currentTime: state.currentTime,
-    projectSettings: structuredClone(state.projectSettings)
+    projectSettings: state.projectSettings
   }
 }
 
@@ -183,6 +200,11 @@ export function applySnapshot(
     transitionClips[0]
   return {
     clips: snapshot.clips,
+    missingMediaPaths: snapshot.missingMediaPaths,
+    boundSubtitleSources: snapshot.boundSubtitleSources,
+    subtitles: snapshot.subtitles,
+    selectedSubtitleId: snapshot.selectedSubtitleId,
+    subtitleStyle: snapshot.subtitleStyle,
     operationsByClip: snapshot.operationsByClip,
     transitions: snapshot.transitions,
     audioFades: snapshot.audioFades,
@@ -197,7 +219,7 @@ export function applySnapshot(
     videoTrackCount: snapshot.videoTrackCount,
     audioTrackCount: snapshot.audioTrackCount,
     currentTime: snapshot.currentTime,
-    projectSettings: structuredClone(snapshot.projectSettings),
+    projectSettings: snapshot.projectSettings,
     sourceFile: activeClip?.filePath ?? null,
     mediaInfo: activeClip?.mediaInfo ?? null,
     duration: activeClip?.duration ?? 0,

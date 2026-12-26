@@ -27,7 +27,7 @@ export interface SnapEngine {
   clearSnapLine: () => void
 }
 
-export function useSnap(): SnapEngine {
+export function useSnap(enabled = true): SnapEngine {
   const { clips, operationsByClip } = useProjectStore(useShallow((state) => ({
     clips: state.clips,
     operationsByClip: state.operationsByClip
@@ -67,6 +67,7 @@ export function useSnap(): SnapEngine {
 
   const checkSnap = useCallback(
     (time: number, pixelsPerSecond: number, excludeClipId?: string): SnapResult => {
+      if (!enabled) return { time, snapped: false }
       const enterThreshold = SNAP_THRESHOLD_PX / pixelsPerSecond
       const exitThreshold = (SNAP_THRESHOLD_PX * 1.5) / pixelsPerSecond
       const filteredPoints = getFilteredPoints(excludeClipId)
@@ -108,11 +109,12 @@ export function useSnap(): SnapEngine {
       setSnapLineTime(null)
       return { time, snapped: false }
     },
-    [getFilteredPoints, lockedSnapTime]
+    [enabled, getFilteredPoints, lockedSnapTime]
   )
 
   const checkMoveSnap = useCallback(
     (startTime: number, duration: number, pixelsPerSecond: number, excludeClipId?: string): SnapResult => {
+      if (!enabled) return { time: startTime, snapped: false }
       const enterThreshold = SNAP_THRESHOLD_PX / pixelsPerSecond
       const exitThreshold = (SNAP_THRESHOLD_PX * 1.5) / pixelsPerSecond
       const filteredPoints = getFilteredPoints(excludeClipId)
@@ -168,7 +170,7 @@ export function useSnap(): SnapEngine {
       setSnapLineTime(null)
       return { time: startTime, snapped: false }
     },
-    [getFilteredPoints, lockedSnapTime]
+    [enabled, getFilteredPoints, lockedSnapTime]
   )
 
   const clearSnapLine = useCallback(() => {

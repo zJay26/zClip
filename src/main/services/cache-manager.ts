@@ -9,7 +9,8 @@ export interface CacheStats {
 
 const CACHE_POLICIES = [
   { name: 'proxy-cache', maxBytes: 10 * 1024 ** 3, maxAgeMs: 45 * 24 * 60 * 60 * 1000 },
-  { name: 'preview-cache', maxBytes: 1024 ** 3, maxAgeMs: 30 * 24 * 60 * 60 * 1000 }
+  { name: 'preview-cache', maxBytes: 1024 ** 3, maxAgeMs: 30 * 24 * 60 * 60 * 1000 },
+  { name: 'analysis-cache', maxBytes: 512 * 1024 ** 2, maxAgeMs: 30 * 24 * 60 * 60 * 1000 }
 ]
 let enforcementTimer: NodeJS.Timeout | null = null
 let lastEnforcedAt = 0
@@ -80,7 +81,9 @@ export async function enforceCachePolicies(): Promise<void> {
   const now = Date.now()
   for (const policy of CACHE_POLICIES) {
     const directory = path.join(app.getPath('userData'), policy.name)
-    const entries = await entriesFor(directory)
+    // Active media jobs stage .tmp/.partial files inside the cache. Don't evict a sibling's open output.
+    const entries = (await entriesFor(directory)).filter(entry =>
+      !/\.(?:tmp|partial)(?:\.|$)/i.test(path.basename(entry.filePath)) || now - entry.mtimeMs > 3600000)
     for (const filePath of getCacheEvictionPaths(entries, policy, now)) {
       await fs.unlink(filePath).catch(() => {})
     }

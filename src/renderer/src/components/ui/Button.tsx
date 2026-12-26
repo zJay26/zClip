@@ -9,6 +9,8 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   variant?: ButtonVariant
   size?: ButtonSize
   loading?: boolean
+  /** Toggle-style pressed state; exposed as aria-pressed. */
+  active?: boolean
   leadingIcon?: React.ReactNode
   trailingIcon?: React.ReactNode
 }
@@ -31,6 +33,7 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
     variant = 'secondary',
     size = 'md',
     loading = false,
+    active,
     leadingIcon,
     trailingIcon,
     className,
@@ -49,9 +52,11 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
       type={type}
       disabled={isDisabled}
       aria-busy={loading || undefined}
+      aria-pressed={active}
       className={cx(
         variantClass[variant],
         sizeClass[size],
+        active && 'ui-btn-active',
         isDisabled && 'cursor-not-allowed opacity-45',
         className
       )}

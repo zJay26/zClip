@@ -16,6 +16,8 @@ import type {
 import { probe } from './ffmpeg'
 import { buildAudioAdjustmentFilters } from './audio-filters'
 import { parseMediaInfo } from '../../shared/media-info-utils'
+import { IMAGE_DURATION, isImagePath } from '../../shared/media-formats'
+import { privacyFilter } from './privacy-filter'
 import {
   getAudioCodecArgs,
   getGifPaletteOptions,
@@ -45,7 +47,8 @@ function mediaCacheKey(filePath: string): string {
 /**
  * Probe a media file and return structured info
  */
-export async function getMediaInfo(filePath: string): Promise<MediaInfo> {
+export async function getMediaInfo(filePath: string, signal?: AbortSignal): Promise<MediaInfo> {
+  signal?.throwIfAborted()
   const stat = await fs.stat(filePath)
   const cacheKey = mediaCacheKey(filePath)
   const cached = mediaInfoCache.get(cacheKey)
@@ -56,16 +59,26 @@ export async function getMediaInfo(filePath: string): Promise<MediaInfo> {
   }
 
   const pendingKey = `${cacheKey}\0${stat.size}\0${stat.mtimeMs}`
-  const existing = mediaInfoPending.get(pendingKey)
+  // Cancellable callers may share completed results, but own their probe process.
+  const existing = !signal && mediaInfoPending.get(pendingKey)
   if (existing) return existing
 
   const pending = (async () => {
-    const data = await probe(filePath)
+    const data = await probe(filePath, { signal })
     const currentStat = await fs.stat(filePath)
     if (currentStat.size !== stat.size || currentStat.mtimeMs !== stat.mtimeMs) {
       throw new Error('媒体文件在探测期间发生变化，请等待写入完成后重试')
     }
     const info = { ...parseMediaInfo(data, filePath), fileSize: currentStat.size }
+    if (isImagePath(filePath)) {
+      if (!info.hasVideo || info.hasAudio || !['png', 'mjpeg', 'bmp', 'webp'].includes(info.videoCodec)) {
+        throw new Error('请选择静态 PNG、JPEG、WebP 或 BMP 图片')
+      }
+      info.isImage = true
+      info.duration = IMAGE_DURATION
+      info.fps = 30
+      info.isVariableFrameRate = false
+    }
     if (!isMediaInfo(info)) {
       throw new Error('文件不包含可编辑且具有有效时长的音视频流')
     }
@@ -77,6 +90,7 @@ export async function getMediaInfo(filePath: string): Promise<MediaInfo> {
     }
     return info
   })()
+  if (signal) return pending
   mediaInfoPending.set(pendingKey, pending)
   try {
     return await pending
@@ -116,6 +130,7 @@ export function buildFFmpegArgs(
   const h264Encoder = options.h264Encoder ?? 'software'
   const speedRate = speed ? (speed.params as SpeedParams).rate : 1
   const hasSpeedAdjustment = Math.abs(speedRate - 1) > 0.0001
+  const privacy = privacyFilter(enabledOps, 0)
 
   const args: string[] = ['-y'] // overwrite output
 
@@ -126,13 +141,18 @@ export function buildFFmpegArgs(
     ['mp4', 'mov', 'mkv'].includes(options.format) &&
     mediaInfo.hasVideo &&
     mediaInfo.videoCodec.toLowerCase() === 'h264' &&
+    !privacy &&
     !hasSpeedAdjustment &&
     !options.resolution &&
     h264Encoder !== 'software'
   if (canUseDirectHardwareFrames) {
     args.push(...getHardwareDecodeInputArgs(h264Encoder))
   }
-  if (trim) {
+  if (mediaInfo.isImage) {
+    const p = trim?.params as TrimParams | undefined
+    const duration = p ? p.endTime - p.startTime : mediaInfo.duration
+    args.push('-f', 'image2', '-pattern_type', 'none', '-loop', '1', '-framerate', '30', '-t', duration.toFixed(6))
+  } else if (trim) {
     const { startTime, endTime } = trim.params as TrimParams
     const duration = endTime - startTime
     args.push('-ss', startTime.toFixed(3), '-t', duration.toFixed(3))
@@ -143,7 +163,7 @@ export function buildFFmpegArgs(
   }
 
   // --- Build video filter chain ---
-  const vFilters: string[] = []
+  const vFilters: string[] = privacy ? [privacy] : []
 
   if (hasSpeedAdjustment) {
     const rate = speedRate

@@ -4,6 +4,34 @@ All notable changes to zClip are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Support still images, draggable titles, fixed mosaic and blur regions, and selectable playback proxies.
+- Export multiple timeline ranges to new files and enforce optional file size limits for MP4, MOV, MKV and WebM.
+- Let MCP clients discover authorized media, inspect the timeline, simulate and preview edits, cut multiple ranges, check document revisions, save checkpoints, queue renders and verify output files.
+- Read schema v1 and save v2 with clip-bound caption timing. Preserve pending drafts, effects on merge, and transition timing across range boundaries.
+- Index timeline, subtitle and transition lookups, virtualize long caption lists and share immutable history across undo steps.
+
+- Add a welcome screen with recent projects (open or remove from the list) and a three-step quick start when there are none.
+- Add a Settings dialog (`Ctrl+,`) that gathers theme, language, media cache, software updates, the shortcut reference and About. The theme can now follow the system setting.
+- Add preview loop playback, a preview-only volume and mute control, composition guides, fullscreen preview (`F`) and a clickable timecode that jumps to a typed time.
+- Add a timeline snapping toggle (`S`), zoom in/out buttons, delete / ripple-delete / close-gaps toolbar actions, a time bubble while scrubbing, and icons, shortcuts and grouping in the clip context menu.
+- Add "Show in folder" to the export-complete notification. The main process only reveals the file it just wrote; the renderer never supplies a path.
+
+### Changed
+
+- Redesign the interface: floating cards, larger radii, a gradient accent, refreshed dark and light palettes, and Chinese font fallbacks.
+- Replace the native title bar with an integrated one; the system caption buttons remain and follow the theme.
+- Rebuild the export dialog as a single non-scrolling layout with format tiles, segmented resolution / range / quality choices and a summary footer.
+- Use one segmented control for mutually exclusive choices (fit, rotation, canvas ratio, frame rate, presets) instead of rows of filled buttons. Sliders reset on double-click and their number fields step with the arrow keys.
+- Replace native confirmation prompts for New project and Clear cache with in-app dialogs.
+- Dialogs focus their surface on open, so opening one with the mouse no longer paints a focus ring on the first button; `Tab` still enters the dialog.
+
+### Fixed
+
+- Fix inspector sliders painting their fill across the whole 24px hit area instead of the 4px track.
+- Keep timeline clip labels readable over thumbnails and waveforms in the light theme.
+
 ## [2.7.0] - 2026-09-07
 
 ### Added

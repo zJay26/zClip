@@ -7,6 +7,7 @@ import { RULER_HEIGHT } from './timeline-constants'
 import { useProjectStore } from '../../stores/project-store'
 import { useShallow } from 'zustand/react/shallow'
 import { usePreferences } from '../../contexts/preferences'
+import { formatTime } from '../../lib/utils'
 
 interface TimelinePlayheadProps {
   timeToX: (time: number) => number
@@ -104,18 +105,25 @@ const TimelinePlayhead: React.FC<TimelinePlayheadProps> = ({
         }}
       />
 
-      {/* Triangle head */}
+      {/* Time bubble while scrubbing */}
+      {dragging && (
+        <div className="ui-material pointer-events-none absolute left-2.5 top-0.5 whitespace-nowrap rounded-xs px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-text-primary">
+          {formatTime(currentTime)}
+        </div>
+      )}
+
+      {/* Rounded head */}
       <svg
-        width="12"
-        height="10"
-        viewBox="0 0 12 10"
+        width="13"
+        height="14"
+        viewBox="0 0 13 14"
         className="absolute pointer-events-none"
         style={{ left: -6, top: 0 }}
       >
-        <polygon
-          points="0,0 12,0 6,10"
+        <path
+          d="M2.5 0h8A2.5 2.5 0 0 1 13 2.5v5.1a2.5 2.5 0 0 1-.9 1.9L6.5 14 .9 9.5A2.5 2.5 0 0 1 0 7.6V2.5A2.5 2.5 0 0 1 2.5 0Z"
           fill="rgb(var(--danger))"
-          filter="drop-shadow(0 1px 2px rgba(0,0,0,0.5))"
+          filter="drop-shadow(0 1px 2px rgba(0,0,0,0.45))"
         />
       </svg>
 
@@ -124,8 +132,8 @@ const TimelinePlayhead: React.FC<TimelinePlayheadProps> = ({
         className="absolute w-px pointer-events-none"
         style={{
           left: 0,
-          top: 10,
-          height: totalHeight - 10,
+          top: 12,
+          height: totalHeight - 12,
           background: 'rgb(var(--danger))',
           boxShadow: '0 0 4px rgb(var(--danger) / 0.42)'
         }}

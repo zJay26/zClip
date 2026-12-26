@@ -11,7 +11,7 @@ module.exports = {
         panel: { DEFAULT: token('panel-bg'), muted: token('panel-muted'), hover: token('panel-hover') },
         border: { DEFAULT: token('border'), subtle: token('border-subtle'), strong: token('border-strong') },
         surface: { DEFAULT: token('workspace-bg'), light: token('panel-bg'), lighter: token('panel-hover'), border: token('border') },
-        accent: { DEFAULT: token('accent'), hover: token('accent-hover'), dim: token('accent'), soft: token('accent-soft') },
+        accent: { DEFAULT: token('accent'), hover: token('accent-hover'), dim: token('accent'), soft: token('accent-soft'), from: token('accent-from'), to: token('accent-to') },
         success: token('success'),
         warning: token('warning'),
         danger: token('danger'),
@@ -19,10 +19,10 @@ module.exports = {
         text: { primary: token('text-primary'), secondary: token('text-secondary'), muted: token('text-muted') }
       },
       borderRadius: { xs: 'var(--radius-xs)', sm: 'var(--radius-sm)', md: 'var(--radius-md)', lg: 'var(--radius-lg)', xl: 'var(--radius-xl)' },
-      boxShadow: { panel: 'var(--shadow-panel)', focus: 'var(--shadow-focus)', floating: 'var(--shadow-floating)', accent: '0 7px 18px rgb(var(--accent) / 0.18)' },
+      boxShadow: { panel: 'var(--shadow-panel)', focus: 'var(--shadow-focus)', floating: 'var(--shadow-floating)', accent: 'var(--shadow-accent)' },
       transitionDuration: { instant: 'var(--duration-instant)', fast: 'var(--duration-fast)', base: 'var(--duration-base)', slow: 'var(--duration-slow)' },
       fontFamily: {
-        sans: ['Segoe UI Variable Text', 'Segoe UI', 'system-ui', 'sans-serif'],
+        sans: ['Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'system-ui', 'sans-serif'],
         mono: ['Cascadia Mono', 'Cascadia Code', 'Consolas', 'monospace']
       }
     }

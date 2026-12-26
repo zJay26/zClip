@@ -2,19 +2,15 @@
 // TrimControl — 片段范围面板: 精确输入入点 / 出点
 // ============================================================
 
-import React, { useState, useCallback } from 'react'
+import React, { useLayoutEffect, useRef, useState, useCallback } from 'react'
+import { registerProjectDraft } from '../../stores/project-drafts'
 import { useProjectStore } from '../../stores/project-store'
 import { useShallow } from 'zustand/react/shallow'
 import { formatTime, parseTime, clamp } from '../../lib/utils'
 import type { TrimParams, SpeedParams } from '../../../../shared/types'
-import { SectionCard } from '../ui'
 import { usePreferences } from '../../contexts/preferences'
 
-interface TrimControlProps {
-  hideHeader?: boolean
-}
-
-const TrimControl: React.FC<TrimControlProps> = ({ hideHeader = false }) => {
+const TrimControl: React.FC = () => {
   const { t } = usePreferences()
   const { operations, duration, setTrim, clips, selectedClipId } = useProjectStore(useShallow((state) => ({
     operations: state.operations,
@@ -36,9 +32,11 @@ const TrimControl: React.FC<TrimControlProps> = ({ hideHeader = false }) => {
   const speedRate = speedOp ? (speedOp.params as SpeedParams).rate : 1
   const trimmedDuration = Math.max(0, endTime - startTime)
   const visibleDuration = trimmedDuration / Math.max(0.01, speedRate)
+  const keptStart = boundedClipDuration > 0 ? ((startTime - trimBoundStart) / boundedClipDuration) * 100 : 0
+  const keptWidth = boundedClipDuration > 0 ? (trimmedDuration / boundedClipDuration) * 100 : 100
 
-  const content = (
-    <>
+  return (
+    <div className="space-y-2.5">
       <div className="grid grid-cols-2 gap-2">
         <TimeInput
           label={t('入点', 'In point')}
@@ -56,30 +54,25 @@ const TrimControl: React.FC<TrimControlProps> = ({ hideHeader = false }) => {
         />
       </div>
 
-      <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
-        <span className="text-text-secondary">{t('片段时长', 'Clip duration')}</span>
-        <span className="text-text-primary font-mono">{formatTime(boundedClipDuration)}</span>
-        <span className="text-text-secondary">{t('时间轴时长', 'Timeline duration')}</span>
-        <span className="text-text-primary font-mono">{formatTime(visibleDuration)}</span>
+      {/* Which part of the source is kept. */}
+      <div aria-hidden className="relative h-1.5 overflow-hidden rounded-full bg-panel-hover">
+        <div
+          className="absolute inset-y-0 rounded-full bg-accent-gradient"
+          style={{ left: `${clamp(keptStart, 0, 100)}%`, width: `${clamp(keptWidth, 1, 100)}%` }}
+        />
       </div>
-    </>
-  )
 
-  if (hideHeader) {
-    return <div className="space-y-3">{content}</div>
-  }
-
-  return (
-    <SectionCard
-      title={t('片段范围', 'Clip range')}
-      icon={
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-          <path d="M6 9l6 6 6-6" />
-        </svg>
-      }
-    >
-      {content}
-    </SectionCard>
+      <dl className="flex items-center justify-between gap-3 text-[11px]">
+        <div className="flex items-baseline gap-1.5">
+          <dt className="text-text-muted">{t('片段时长', 'Clip duration')}</dt>
+          <dd className="font-mono tabular-nums text-text-secondary">{formatTime(boundedClipDuration)}</dd>
+        </div>
+        <div className="flex items-baseline gap-1.5">
+          <dt className="text-text-muted">{t('时间轴时长', 'Timeline duration')}</dt>
+          <dd className="font-mono tabular-nums text-text-primary">{formatTime(visibleDuration)}</dd>
+        </div>
+      </dl>
+    </div>
   )
 }
 
@@ -92,35 +85,58 @@ interface TimeInputProps {
 }
 
 const TimeInput: React.FC<TimeInputProps> = ({ label, value, min, max, onChange }) => {
+  const { t } = usePreferences()
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState('')
+  const [invalid, setInvalid] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
 
   const handleFocus = useCallback(() => {
-    setText(formatTime(value))
+    if (!editing) setText(formatTime(value))
     setEditing(true)
-  }, [value])
+  }, [value, editing])
 
-  const handleBlur = useCallback(() => {
-    setEditing(false)
-    const parsed = parseTime(text)
-    if (parsed !== null) {
-      onChange(clamp(parsed, min, max))
+  const commit = useCallback((focus = false) => {
+    if (!editing || text === formatTime(value)) {
+      setEditing(false)
+      return true
     }
-  }, [text, min, max, onChange])
+    const parsed = /^(?:\d+:)?\d+(?:\.\d+)?$/.test(text.trim()) ? parseTime(text.trim()) : null
+    if (parsed === null || !Number.isFinite(parsed)) {
+      setInvalid(true)
+      if (focus) input.current?.focus()
+      return false
+    }
+    setEditing(false)
+    setInvalid(false)
+    if (parsed !== value) onChange(clamp(parsed, min, max))
+    return true
+  }, [editing, value, text, min, max, onChange])
+  useLayoutEffect(() => {
+    if (editing) return registerProjectDraft(() => commit(true))
+  }, [editing, commit])
 
   return (
-    <div>
-      <label className="text-xs text-text-muted block mb-0.5">{label}</label>
+    <label className="block">
+      <span className="ui-label mb-1 block">{label}</span>
       <input
-        type="text"
-        className="ui-input w-full font-mono text-xs"
+        type="text" ref={input} aria-invalid={invalid || undefined}
+        className="ui-input w-full font-mono text-xs tabular-nums"
         value={editing ? text : formatTime(value)}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => { setText(e.target.value); setEditing(true); setInvalid(false) }}
         onFocus={handleFocus}
-        onBlur={handleBlur}
-        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+        onBlur={() => commit()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur()
+          if (e.key === 'Escape') {
+            e.stopPropagation()
+            setInvalid(false)
+            setEditing(false)
+          }
+        }}
       />
-    </div>
+      {invalid && <span role="alert" className="text-xs text-danger">{t('请输入秒数或分秒时间码', 'Enter seconds or mm:ss')}</span>}
+    </label>
   )
 }
 

@@ -2,7 +2,8 @@
 // Timeline 共享常量
 // ============================================================
 
-export const RULER_HEIGHT = 28
+export const SUBTITLE_TRACK_HEIGHT = 28
+export const RULER_HEIGHT = 26
 export const TRACK_HEIGHT = 48
 export const TRACK_GAP = 4
 export const GROUP_GAP = 8
@@ -11,7 +12,7 @@ export const DRAG_THRESHOLD_PX = 8
 export const MIN_ZOOM = 0.5
 export const MAX_ZOOM = 80
 export const SNAP_THRESHOLD_PX = 10
-export const HEADER_WIDTH = 72
+export const HEADER_WIDTH = 76
 export const TIMELINE_TAIL_PX = 220
 
 export function hasPassedDragThreshold(

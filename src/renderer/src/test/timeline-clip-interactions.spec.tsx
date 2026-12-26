@@ -122,13 +122,13 @@ describe('timeline clip interactions', () => {
     render(<ClipHarness />)
 
     const unlink = screen.getByRole('button', { name: '取消链接' })
-    expect(unlink).toHaveTextContent('LINKED')
+    expect(unlink).toHaveAttribute('aria-pressed', 'true')
     fireEvent.pointerDown(unlink, { button: 0, pointerId: 1, clientX: 12, clientY: 34 })
     fireEvent.click(unlink)
 
     expect(useProjectStore.getState().linkedGroups['linked-pair']).toBe(false)
     expect(useProjectStore.getState().selectedClipIds).toEqual(['video'])
-    expect(screen.getByRole('button', { name: '链接音画' })).toHaveTextContent('UNLINKED')
+    expect(screen.getByRole('button', { name: '链接音画' })).toHaveAttribute('aria-pressed', 'false')
     expect(animationFrames).toHaveLength(0)
 
     act(() => useProjectStore.getState().moveClip('video', { startTime: 2 }))
@@ -158,7 +158,7 @@ describe('timeline clip interactions', () => {
     expect(clip).toHaveAttribute('data-selected', 'true')
     expect(clip).toHaveAttribute('data-primary', 'true')
     expect(clip).toHaveAttribute('aria-pressed', 'true')
-    expect(clip).toHaveClass('border-2')
+    expect(clip).toHaveClass('ring-2')
     inspectorButton.remove()
   })
 

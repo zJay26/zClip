@@ -98,6 +98,22 @@ Use **Choose…** to select the download directory, then **Download update**. Ea
 
 Update checks only contact this repository's GitHub Releases and installer assets. No media or projects are uploaded, and editing and exporting remain available offline. Versions 2.7.0 and earlier need one manual installation from Releases before this feature becomes available.
 
+## Editing in the development build
+
+- Imports append to the same track by default. Add PNG, JPEG, BMP or WebP stills (5 seconds by default), position independent titles, and apply a fixed mosaic or blur rectangle per clip. Split a clip to limit a mask to part of the shot.
+- Choose auto, 540p, 720p or compatibility-only preview proxies in Settings. Exports always use original media.
+- Fill export ranges from clips or specify 1–100 intervals. Each output includes all layers in that range. MP4, MOV, MKV and WebM support a per-file size cap, with one lower-bitrate retry and explicit failure if the output still exceeds the cap.
+
+## AI Editing & MCP
+
+To edit with Codex or another external client, enable the local server in **Settings → AI & MCP**, authorize folders and copy the client configuration. The in-app assistant is optional. Inspect the timeline, simulate edits and request composited frames before committing one undoable batch. Save an editable copy, export multiple versions and verify the results. See the [MCP workflow and examples](docs/agent-editing.md) (Chinese).
+
+Press `Ctrl+K` to open the command bar. All six quick recipes work offline without an API key. Select a clip to cut silence and close gaps, split at scene cuts, normalize loudness to −14 LUFS, or append locally transcribed subtitles. You can also close timeline gaps and export the subtitle track as SRT. Each recipe that edits the timeline takes one Undo. For transcription, configure a local Whisper executable and model or a loopback transcription service in **Settings → AI & MCP**.
+
+The natural-language assistant is off by default. Enable it on the same settings page, enter an OpenAI-compatible API base URL and a model that supports tools, then test the connection. Local Ollama and LM Studio can run without a key. Use `@playhead`, `@selected`, or `@clip:"filename"` in a prompt and press `Ctrl+Enter` to send it. Your configured endpoint receives the prompt, referenced context, and tool results, which can include transcripts or extracted frames.
+
+To connect an external agent, enable the local MCP server separately and copy its client configuration from Settings. MCP and the in-app assistant share read-only mode, authorized folders, and activity history. Open **AI activity** to inspect edits, jump to their timeline positions, or undo.
+
 ## What it does not try to replace
 
 zClip is designed for quick everyday editing. It is not currently aimed at professional color grading, complex compositing, multi-camera collaboration, plugin ecosystems, or cross-platform production. Premiere Pro, DaVinci Resolve, and other professional NLEs are better choices for those workflows.
@@ -124,7 +140,7 @@ Unsigned does not mean malware was detected; it means Windows cannot verify a co
 <details>
 <summary>Does zClip need an account or internet connection?</summary>
 
-No. Editing and export are local, and there is no account system. Internet access is only needed to download the app or updates from GitHub.
+Editing and export work offline without an account. Downloading zClip or updates from GitHub and using an optional remote assistant require internet access.
 
 </details>
 
@@ -138,7 +154,7 @@ The installer does not yet use a paid commercial code-signing certificate. Downl
 <details>
 <summary>Can I open older .zclip projects?</summary>
 
-Yes. The project schema remains v1, and projects without an FPS setting open at the 30 FPS default.
+The development build reads v1 projects and defaults missing frame rates to 30 FPS. New saves use schema v2. Use Save As to keep a copy for older readers.
 
 </details>
 
@@ -158,6 +174,7 @@ The currently supported release target is Windows 10/11 x64. Other platforms do 
 | --- | --- |
 | Import media / Export | `Ctrl/Cmd + I` / `Ctrl/Cmd + E` |
 | Keyboard help | `F1` |
+| Command bar / Send to AI assistant | `Ctrl+K` / `Ctrl+Enter` |
 | Select all / Clear selection | `Ctrl/Cmd + A` / `Esc` |
 | Previous / Next cut | `↑` / `↓` |
 | Timeline start / end | `Home` / `End` |

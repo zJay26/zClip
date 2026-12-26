@@ -2,7 +2,7 @@
 // Timeline utils — shared time model helpers
 // ============================================================
 
-import type { MediaOperation, SpeedParams, TrimParams, TimelineClip } from './types'
+import type { MediaOperation, SpeedParams, TrimParams, TimelineClip, SubtitleCue } from './types'
 
 export interface ClipTimelineRange {
   trimStart: number
@@ -89,12 +89,14 @@ export function mediaTimeToTimelineTime(
 
 export function getTimelineDuration(
   clips: TimelineClip[],
-  operationsByClip: Record<string, MediaOperation[]>
+  operationsByClip: Record<string, MediaOperation[]>,
+  subtitles?: readonly SubtitleCue[]
 ): number {
-  return clips.reduce((max, clip) => {
+  const mediaEnd = clips.reduce((max, clip) => {
     const duration = getClipVisibleDuration(clip, operationsByClip)
     return Math.max(max, clip.startTime + duration)
   }, 0)
+  return subtitles?.reduce((end, cue) => Math.max(end, cue.endTime), mediaEnd) ?? mediaEnd
 }
 
 type VideoOverlayCandidate = Pick<TimelineClip, 'id' | 'trackIndex' | 'startTime'>

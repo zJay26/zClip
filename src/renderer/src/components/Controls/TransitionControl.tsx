@@ -9,6 +9,7 @@ import { useProjectStore } from '../../stores/project-store'
 import { usePreferences } from '../../contexts/preferences'
 import { useShallow } from 'zustand/react/shallow'
 import ParamSlider from '../common/ParamSlider'
+import { ToggleGroup } from '../ui'
 import type { HistoryEditOptions } from '../../stores/project-store-types'
 import {
   TRANSITION_DRAG_GEOMETRY_MIME,
@@ -156,14 +157,14 @@ const TransitionControl: React.FC = () => {
 
   return (
     <div>
-      <div className={`mb-2.5 rounded-md border px-2.5 py-2 ${
+      <div className={`mb-3 rounded-sm px-3 py-2.5 ${
         selectedTransition
-          ? 'border-accent/55 bg-accent/10'
-          : 'border-border-subtle bg-panel-muted'
+          ? 'bg-accent/12 ring-1 ring-inset ring-accent/35'
+          : 'bg-panel-muted'
       }`}>
         {selectedTransition && selectedEffect ? (
           <div className="flex items-center gap-2">
-            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-accent text-white">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent-gradient text-white">
               <Check aria-hidden size={13} strokeWidth={2.5} />
             </span>
             <span className="min-w-0 flex-1">
@@ -182,7 +183,7 @@ const TransitionControl: React.FC = () => {
         )}
       </div>
       {selectedTransition && parameterModel && (
-        <div className="mb-3 rounded-md border border-border-subtle bg-bg-base/35 p-3">
+        <div className="mb-3 rounded-sm bg-panel-muted/60 p-3">
           <div className="mb-3 flex items-center justify-between">
             <span className="text-xs font-semibold text-text-primary">{t('转场参数', 'Transition settings')}</span>
             <span className="font-mono text-[11px] tabular-nums text-accent-soft">
@@ -214,9 +215,9 @@ const TransitionControl: React.FC = () => {
                 `剪辑点前 ${parameterModel.before.toFixed(2)} 秒，剪辑点后 ${parameterModel.after.toFixed(2)} 秒`,
                 `${parameterModel.before.toFixed(2)} seconds before and ${parameterModel.after.toFixed(2)} seconds after the cut`
               )}
-              className="relative mb-2 h-5 overflow-hidden rounded-sm border border-border-subtle bg-panel-muted"
+              className="relative mb-2 h-5 overflow-hidden rounded-xs bg-panel-hover"
             >
-              <div className="absolute inset-y-0 left-0 bg-accent/18" style={{ width: `${parameterModel.ratio * 100}%` }} />
+              <div className="absolute inset-y-0 left-0 bg-accent/25" style={{ width: `${parameterModel.ratio * 100}%` }} />
               <div className="absolute inset-y-0 right-0 bg-violet-300/10" style={{ width: `${(1 - parameterModel.ratio) * 100}%` }} />
               <div
                 className="absolute inset-y-0 w-px -translate-x-1/2 bg-white shadow-[0_0_8px_rgb(var(--accent)/0.9)]"
@@ -227,27 +228,16 @@ const TransitionControl: React.FC = () => {
                 style={{ left: `${parameterModel.ratio * 100}%` }}
               />
             </div>
-            <div className="grid grid-cols-3 gap-1" role="group" aria-label={t('转场剪辑点位置', 'Transition cut position')}>
-              {([
-                ['before', t('前段更长', 'More before')],
-                ['center', t('居中', 'Centered')],
-                ['after', t('后段更长', 'More after')]
-              ] as Array<[TransitionAlignment, string]>).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={parameterModel.alignment === value}
-                  onClick={() => setTransitionAlignment(value)}
-                  className={`min-h-7 rounded-sm border px-1.5 text-[10px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent ${
-                    parameterModel.alignment === value
-                      ? 'border-accent/70 bg-accent/15 text-accent-soft'
-                      : 'border-border-subtle bg-panel-muted text-text-muted hover:border-accent/45 hover:text-text-primary'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <ToggleGroup<TransitionAlignment>
+              label={t('转场剪辑点位置', 'Transition cut position')}
+              value={parameterModel.alignment}
+              onChange={setTransitionAlignment}
+              options={[
+                { value: 'before', label: t('前段更长', 'More before') },
+                { value: 'center', label: t('居中', 'Centered') },
+                { value: 'after', label: t('后段更长', 'More after') }
+              ]}
+            />
           </div>
         </div>
       )}
@@ -282,16 +272,16 @@ const TransitionControl: React.FC = () => {
             setDragging(null)
           }}
           onClick={() => applyTransition(effect.type)}
-          className={`group w-full cursor-grab rounded-md border px-2.5 py-2.5 text-left outline-none transition-[transform,border-color,background-color,opacity] duration-fast active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-accent ${
+          className={`group w-full cursor-grab rounded-sm border px-2.5 py-2.5 text-left outline-none transition-[transform,border-color,background-color,opacity] duration-fast active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-accent ${
             dragging === effect.type
               ? 'scale-[0.98] border-accent/70 bg-accent/10 opacity-60'
               : isApplied
-                ? 'border-accent bg-accent/15 shadow-[inset_0_0_0_1px_rgb(var(--accent)/0.2)]'
-              : 'border-border-subtle bg-panel-muted hover:-translate-y-0.5 hover:border-accent/55 hover:bg-panel-hover'
+                ? 'border-accent/50 bg-accent/15'
+              : 'border-transparent bg-panel-muted hover:-translate-y-0.5 hover:border-accent/40 hover:bg-panel-hover'
           }`}
         >
           <div className="flex items-start gap-2">
-            <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-sm bg-bg-base/55 text-accent-soft">
+            <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xs ${isApplied ? 'bg-accent-gradient text-white' : 'bg-accent/15 text-accent-soft'}`}>
               <Icon aria-hidden size={15} strokeWidth={1.6} />
             </span>
             <span className="min-w-0 flex-1">

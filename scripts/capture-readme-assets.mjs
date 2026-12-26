@@ -4,6 +4,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { closeDialog, setPreferences } from './ui-settings.mjs'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -228,12 +229,8 @@ async function main() {
     await delay(500)
     await cdp.capture(exportPath)
 
-    await cdp.evaluate(`document.querySelector('[aria-label="切换为浅色模式"]')?.click()`)
-    await cdp.waitFor(`document.documentElement.dataset.theme === 'light'`)
-    await cdp.evaluate(`document.querySelector('[aria-label="Switch to English"]')?.click()`)
-    await cdp.waitFor(`document.documentElement.lang === 'en'`)
-    await cdp.evaluate(`document.querySelector('[aria-label="Close dialog"]')?.click()`)
-    await cdp.waitFor(`!document.querySelector('[role="dialog"]')`)
+    await closeDialog(cdp)
+    await setPreferences(cdp, { theme: 'light', language: 'en' })
     await delay(500)
     await cdp.capture(lightPath)
 

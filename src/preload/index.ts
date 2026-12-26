@@ -4,12 +4,16 @@
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { IPC_CHANNELS } from '../shared/types'
+import { agentApi, transcriptApi } from './agent'
 import type {
   MediaInfo,
+  ProxyMode,
   MediaOperation,
   AudioFadeSegment,
   CacheStats,
   ExportOptions,
+  SubtitleCue,
+  SubtitleStyle,
   ExportProgress,
   ProjectData,
   RecentProject,
@@ -18,10 +22,12 @@ import type {
   TimelinePreviewOptions,
   TimelinePreviewResult
 } from '../shared/types'
-import type { AppCloseDecision } from '../shared/types'
+import type { AppCloseDecision, WindowThemePreference } from '../shared/types'
 import type { UpdateState } from '../shared/update-types'
+import type { ExportBatchRequest, ExportBatchResult } from '../shared/export-batch'
 
-export interface ElectronAPI {
+type AgentAPI = typeof agentApi & typeof transcriptApi
+export interface ElectronAPI extends AgentAPI {
   getUpdateState: () => Promise<UpdateState>
   setUpdateAutoCheck: (enabled: boolean) => Promise<UpdateState>
   selectUpdateDirectory: () => Promise<UpdateState>
@@ -35,7 +41,7 @@ export interface ElectronAPI {
   openFiles: () => Promise<string[] | null>
   resolveDroppedFiles: (files: File[]) => Promise<string[]>
   getMediaInfo: (filePath: string) => Promise<{ success: boolean; data?: MediaInfo; error?: string }>
-  preparePlayback: (filePath: string) => Promise<{ success: boolean; playbackPath?: string; playbackIsProxy?: boolean; error?: string }>
+  preparePlayback: (filePath: string, mode?: ProxyMode) => Promise<{ success: boolean; playbackPath?: string; playbackIsProxy?: boolean; error?: string }>
   prepareAudioPitch: (filePath: string, pitchPercent: number) => Promise<{ success: boolean; playbackPath?: string; error?: string }>
   getTimelinePreview: (filePath: string, options: TimelinePreviewOptions) => Promise<{ success: boolean; data?: TimelinePreviewResult; error?: string }>
   // Project
@@ -51,6 +57,8 @@ export interface ElectronAPI {
   getCacheStats: () => Promise<CacheStats>
   clearMediaCaches: () => Promise<CacheStats>
   // Export
+  exportBatch: (payload: ExportBatchRequest) => Promise<ExportBatchResult>
+  onBatchItem: (callback: (index: number) => void) => () => void
   showSaveDialog: (defaultName: string) => Promise<string | null>
   startExport: (payload: {
     mediaInfo?: MediaInfo
@@ -59,18 +67,25 @@ export interface ElectronAPI {
     operationsByClip?: Record<string, MediaOperation[]>
     transitions?: TimelineTransition[]
     audioFades?: AudioFadeSegment[]
+    subtitles?: SubtitleCue[]
+    subtitleStyle?: SubtitleStyle
     exportOptions: ExportOptions
   }) => Promise<{ success: boolean; error?: string }>
   cancelExport: () => void
+  /** Reveal the most recently completed export in the file manager. */
+  revealLastExport: () => Promise<boolean>
   onExportProgress: (callback: (progress: ExportProgress) => void) => () => void
   onExportComplete: (callback: (outputPath: string) => void) => () => void
   onExportError: (callback: (error: string) => void) => () => void
   onOpenFile: (callback: (filePaths: string[]) => void) => () => void
   rendererReady: () => void
+  setWindowTheme: (theme: WindowThemePreference) => void
   onAppCloseRequest: (callback: () => Promise<AppCloseDecision>) => () => void
 }
 
 const api: ElectronAPI = {
+  ...agentApi,
+  ...transcriptApi,
   getUpdateState: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STATE),
   setUpdateAutoCheck: (enabled) => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_SET_AUTO_CHECK, enabled),
   selectUpdateDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_SELECT_DIRECTORY),
@@ -93,8 +108,8 @@ const api: ElectronAPI = {
   getMediaInfo: (filePath: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.GET_MEDIA_INFO, filePath),
 
-  preparePlayback: (filePath: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.PREPARE_PLAYBACK, filePath),
+  preparePlayback: (filePath: string, mode) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PREPARE_PLAYBACK, filePath, mode),
 
   prepareAudioPitch: (filePath: string, pitchPercent: number) =>
     ipcRenderer.invoke(
@@ -139,11 +154,19 @@ const api: ElectronAPI = {
   showSaveDialog: (defaultName: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHOW_SAVE_DIALOG, defaultName),
 
+  exportBatch: (payload) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_BATCH, payload),
+  onBatchItem: callback => {
+    const listener = (_event: unknown, index: number) => callback(index)
+    ipcRenderer.on(IPC_CHANNELS.EXPORT_BATCH_ITEM, listener)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.EXPORT_BATCH_ITEM, listener)
+  },
   startExport: (payload) =>
     ipcRenderer.invoke(IPC_CHANNELS.EXPORT_START, payload),
 
   cancelExport: () =>
     ipcRenderer.send(IPC_CHANNELS.EXPORT_CANCEL),
+
+  revealLastExport: () => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_REVEAL_LAST),
 
   onExportProgress: (callback) => {
     const handler = (_event: Electron.IpcRendererEvent, progress: ExportProgress): void => {
@@ -178,6 +201,8 @@ const api: ElectronAPI = {
   },
 
   rendererReady: () => ipcRenderer.send(IPC_CHANNELS.RENDERER_READY),
+
+  setWindowTheme: (theme) => ipcRenderer.send(IPC_CHANNELS.APP_SET_WINDOW_THEME, theme),
 
   onAppCloseRequest: (callback) => {
     const handler = async (): Promise<void> => {
