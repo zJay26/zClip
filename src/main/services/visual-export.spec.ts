@@ -167,3 +167,57 @@ it('renders an independently positioned title with its own opaque background col
   expect(Math.abs(sumX / red - 80)).toBeLessThan(8)
   expect(Math.abs(sumY / red - 24)).toBeLessThan(8)
 })
+
+const cropOp = (x: number, y: number, width: number, height: number): MediaOperation => ({
+  id: 'crop', enabled: true, type: 'crop', params: { x, y, width, height }
+})
+const canvasAt = (width: number, height: number) => ({
+  canvas: { width, height, preset: 'custom' as const, backgroundColor: '#000000' }, frameRate: 30
+})
+
+it.each([true, false])('exports the requested video region and retains audio with match canvas = %s', async match => {
+  const filePath = path.join(folder, 'crop-' + match + '.mp4')
+  run('-f', 'lavfi', '-i', 'color=black:s=160x96:r=30:d=1,drawbox=x=80:y=0:w=80:h=96:color=white:t=fill',
+    '-f', 'lavfi', '-i', 'sine=duration=1', '-c:v', 'libx264', '-c:a', 'aac', filePath)
+  const clip = { ...image, filePath, duration: 1, embeddedAudioEnabled: true, mediaInfo: await getMediaInfo(filePath) }
+  const out = { ...opts('kept-' + match), projectSettings: match ? canvasAt(80, 96) : undefined }
+  await startTimelineExport([clip], { i: [cropOp(80, 0, 80, 96)] }, out, win)
+  const info = await getMediaInfo(out.outputPath)
+  expect(info).toMatchObject({ width: match ? 80 : 160, height: 96, hasAudio: true })
+  expect(info.duration).toBeCloseTo(1, 1)
+  const frame = sample(out.outputPath, 0.5)
+  expect(frame[info.width * 48 + info.width / 2]).toBeGreaterThan(240)
+  for (const pixel of [frame[info.width * 48 + 4], frame[info.width * 49 - 5]]) {
+    expect(Math.abs(pixel - (match ? 255 : 0))).toBeLessThan(10)
+  }
+})
+
+it('keeps source-relative privacy effects aligned before an off-center crop', async () => {
+  const filePath = path.join(folder, 'crop-mask.png')
+  run('-f', 'lavfi', '-i', "nullsrc=s=160x96,geq=lum='if(mod(floor(X/4)+floor(Y/4),2),235,16)':cb=128:cr=128",
+    '-frames:v', '1', '-update', '1', filePath)
+  const clip = { ...image, filePath, mediaInfo: await getMediaInfo(filePath) }
+  const out = { ...opts('cropped-mask'), projectSettings: canvasAt(96, 96) }
+  await startTimelineExport([clip], { i: [trim, cropOp(16, 0, 96, 96), operation('blur')] }, out, win)
+  const frame = sample(out.outputPath, 0.5)
+  expect(frame).toHaveLength(96 * 96)
+  // Original x=80 becomes x=64. A post-crop blur would stop at x=48.
+  for (let y = 16; y < 80; y++) {
+    expect(Math.abs(frame[96 * y + 56] - 128)).toBeLessThan(40)
+    expect(Math.abs(frame[96 * y + 83] - 128)).toBeGreaterThan(90)
+  }
+})
+
+it('retains exact odd source offsets and alpha at the bottom-right edge', async () => {
+  const { cropFilter } = await import('./crop-filter')
+  const crop = cropOp(11, 7, 117, 89)
+  const size = { width: 128, height: 96 }
+  const filter = cropFilter([crop], size)!
+  const pixels = run('-f', 'lavfi', '-i', 'color=black@0:s=128x96,format=rgba,drawbox=x=11:y=7:w=1:h=1:color=white@1:t=fill:replace=1',
+    '-vf', filter + ',alphaextract', '-frames:v', '1', '-f', 'rawvideo', 'pipe:1')
+  expect(pixels).toHaveLength(117 * 89)
+  expect(pixels[0]).toBe(255)
+  expect(pixels.subarray(1).every(v => !v)).toBe(true)
+  expect(cropFilter([{ ...crop, enabled: false }], size)).toBeNull()
+  expect(() => cropFilter([crop], { ...size, width: 127 })).toThrow()
+})

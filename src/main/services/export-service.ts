@@ -378,7 +378,7 @@ export async function startExport(
 ): Promise<void> {
   signal?.throwIfAborted()
   if (exportOptions.targetSizeMB !== undefined || exportOptions.range || isImagePath(mediaInfo.filePath) ||
-    (mediaInfo.hasVideo && (operations.some(op => op.enabled && op.type === 'privacy') ||
+    (mediaInfo.hasVideo && (operations.some(op => op.enabled && (op.type === 'privacy' || op.type === 'crop')) ||
       (subtitles.length && !isAudioFormat(exportOptions.format))))) {
     const clip: TimelineClip = { id: 'source', groupId: 'source', track: mediaInfo.hasVideo ? 'video' : 'audio', trackIndex: 0,
       startTime: 0, duration: mediaInfo.duration, filePath: mediaInfo.filePath, mediaInfo }

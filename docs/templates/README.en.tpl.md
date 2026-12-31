@@ -85,10 +85,9 @@ Projects can be saved as `.zclip` files and reopened by double-clicking. Autosav
 
 ### What is new in {{TAG}}
 
-- Add stills, independent titles, fixed masks, size-limited batch exports and preview proxies. External MCP clients can simulate edits and inspect composited frames.
-- Existing v1 projects open in 3.0. New saves use v2. Use Save As to retain a copy for older versions.
-- Native menus, file pickers and export presets follow the interface language.
-- H.264 exports show the active encoder and fallback status. Eligible single clips can use hardware decoding and encoding. Filtered timelines can opt into hardware decoding while keeping CPU compositing.
+- Select a video or still image and open **Clip → Video → Crop frame**. Drag the edges or corners, or enter source-pixel coordinates and dimensions. Choose Free, Original, 16:9, 9:16, 4:3, 3:4 or 1:1.
+- Keep the project canvas or use **Match crop** to resize the shared canvas for all tracks. Undo both changes in one step. Source media stays intact.
+- Crops are saved per clip. Existing privacy regions stay aligned with the source. Use 3.1 or later to open projects with crops and keep a copy for older editors.
 
 ### Updating zClip
 
@@ -154,7 +153,7 @@ The installer does not yet use a paid commercial code-signing certificate. Downl
 <details>
 <summary>Can I open older .zclip projects?</summary>
 
-zClip 3.0 reads v1 projects and defaults missing frame rates to 30 FPS. New saves use schema v2. Use Save As to keep a copy for older readers.
+zClip 3.1 reads v1 and v2 projects and defaults missing frame rates to 30 FPS. New saves use schema v2. Use Save As to keep a copy for older readers.
 
 </details>
 

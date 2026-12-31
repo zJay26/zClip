@@ -1,3 +1,4 @@
+import { activeCrop, cropFits, fullFrame } from '@shared/crop'
 import { remapUnboundCaptions } from './project-captions'
 import { refreshPlaybackProxies } from '../lib/playback-proxy'
 // ============================================================
@@ -7,6 +8,7 @@ import { refreshPlaybackProxies } from '../lib/playback-proxy'
 
 import { create } from 'zustand'
 import type {
+  CropParams,
   AudioFadeKind,
   AudioFadeSegment,
   MediaInfo,
@@ -242,6 +244,9 @@ function normalizeOperationsForClip(
   operations?: MediaOperation[]
 ): MediaOperation[] {
   const defaults = createDefaultOperations(clip.duration)
+  // Keep projects that never use cropping readable in older editors.
+  const crop = operations?.find(op => op.type === 'crop')
+  if (crop) defaults.push(crop)
   const { min, max } = getClipTrimBounds(clip)
   return defaults.map((defaultOp) => {
     const existing = operations?.find((op) => op.type === defaultOp.type)
@@ -1600,7 +1605,7 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
       const audio = state.clips.find((item) => item.id === id)
       if (!audio || !audio.mediaInfo.hasAudio) return false
       targets = [audio]
-    } else if ((type === 'transform' || type === 'privacy') && clip.track !== 'video') {
+    } else if ((type === 'transform' || type === 'privacy' || type === 'crop') && clip.track !== 'video') {
       return false
     } else if ((changesTiming || type === 'fade') && state.linkedGroups[clip.groupId] !== false) {
       targets = state.clips.filter((item) => item.groupId === clip.groupId)
@@ -1610,7 +1615,11 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
     const changedIds = new Set<string>()
     for (const target of targets) {
       let ops = newOps[target.id] ?? []
-      if (!ops.some((op) => op.type === type)) ops = normalizeOperationsForClip(target, ops)
+      if (!ops.some(op => op.type === type)) {
+        ops = type === 'crop'
+          ? [...ops, { id: uid(), type, enabled: false, params: fullFrame(target.mediaInfo) }]
+          : normalizeOperationsForClip(target, ops)
+      }
       const current = ops.find((op) => op.type === type)
       if (!current || Object.entries(params).some(([key, value]) =>
         !Object.prototype.hasOwnProperty.call(current.params, key) || typeof value !== typeof Reflect.get(current.params, key)
@@ -1620,6 +1629,7 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
       if (options?.rejectOutOfBounds && Object.keys(params).some((key) => bounded[key] !== params[key])) return false
       const next = { ...current, params: { ...current.params, ...bounded } }
       if (!isMediaOperation(next)) return false
+      if (type === 'crop' && !cropFits(next.params as CropParams, target.mediaInfo)) return false
       let active = true
       switch (type) {
         case 'trim': {
@@ -2076,6 +2086,13 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
       get().showToast(translate('替代素材过短，无法保留原有剪辑点', 'Replacement media is too short for the existing cuts'), 'error')
       return false
     }
+    if (affectedClips.some(clip => {
+      const crop = activeCrop(currentState.operationsByClip[clip.id])
+      return crop && !cropFits(crop, replacementInfo)
+    })) {
+      get().showToast(translate('替代素材无法容纳原裁切区域，请先重置裁切', 'The crop exceeds the replacement frame. Reset the crop first.'), 'error')
+      return false
+    }
     const affectedIds = new Set(affectedClips.map((clip) => clip.id))
     set((state) => {
       const clips = state.clips.map((clip) => {
@@ -2094,17 +2111,19 @@ export const createProjectStore = () => create<ProjectStore>((baseSet, get) => {
       clips.forEach((clip) => {
         if (!affectedIds.has(clip.id)) return
         const { min, max } = getClipTrimBounds(clip)
-        operationsByClip[clip.id] = (operationsByClip[clip.id] || createDefaultOperations(clip.duration)).map((operation) =>
-          operation.type === 'trim'
-            ? {
-                ...operation,
-                params: {
-                  startTime: clampNumber((operation.params as TrimParams).startTime, min, max),
-                  endTime: clampNumber((operation.params as TrimParams).endTime, min, max)
+        operationsByClip[clip.id] = (operationsByClip[clip.id] || createDefaultOperations(clip.duration))
+          .filter(op => op.type !== 'crop' || op.enabled || cropFits(op.params as CropParams, replacementInfo))
+          .map((operation) =>
+            operation.type === 'trim'
+              ? {
+                  ...operation,
+                  params: {
+                    startTime: clampNumber((operation.params as TrimParams).startTime, min, max),
+                    endTime: clampNumber((operation.params as TrimParams).endTime, min, max)
+                  }
                 }
-              }
-            : operation
-        )
+              : operation
+          )
       })
       const timelineDuration = getTimelineDuration(clips, operationsByClip)
       return {

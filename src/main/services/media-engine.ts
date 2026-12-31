@@ -18,6 +18,7 @@ import { probe } from './ffmpeg'
 import { buildAudioAdjustmentFilters } from './audio-filters'
 import { parseMediaInfo } from '../../shared/media-info-utils'
 import { IMAGE_DURATION, isImagePath } from '../../shared/media-formats'
+import { cropFilter } from './crop-filter'
 import { privacyFilter } from './privacy-filter'
 import {
   getAudioCodecArgs,
@@ -135,6 +136,7 @@ export function buildFFmpegArgs(
   const speedRate = speed ? (speed.params as SpeedParams).rate : 1
   const hasSpeedAdjustment = Math.abs(speedRate - 1) > 0.0001
   const privacy = privacyFilter(enabledOps, 0)
+  const crop = cropFilter(enabledOps, mediaInfo)
 
   const args: string[] = ['-y'] // overwrite output
 
@@ -143,8 +145,8 @@ export function buildFFmpegArgs(
   const canDecode = decodeArgs.length > 0 && options.decodePolicy !== 'software' &&
     ['mp4', 'mov', 'mkv'].includes(options.format) && canDecodeH264Frames(mediaInfo)
   const padToEven = mediaInfo.hasVideo && !audioOnlyFormat && !animatedImageFormat &&
-    !options.resolution && (mediaInfo.width % 2 !== 0 || mediaInfo.height % 2 !== 0)
-  const canUseDirectHardwareFrames = canDecode && !privacy && !hasSpeedAdjustment && !options.resolution && !padToEven
+    !options.resolution && (crop !== null || mediaInfo.width % 2 !== 0 || mediaInfo.height % 2 !== 0)
+  const canUseDirectHardwareFrames = canDecode && !crop && !privacy && !hasSpeedAdjustment && !options.resolution && !padToEven
   const downloadFrames = canDecode && !canUseDirectHardwareFrames && options.decodePolicy === 'prefer-hardware-decode'
   if (canUseDirectHardwareFrames || downloadFrames) args.push(...decodeArgs)
   if (mediaInfo.isImage) {
@@ -167,6 +169,7 @@ export function buildFFmpegArgs(
   if (canUseDirectHardwareFrames) vFilters.push(`format=${H264_FRAME_FORMAT[h264Encoder]}`)
   if (downloadFrames) vFilters.push('hwdownload', 'format=nv12')
   if (privacy) vFilters.push(privacy)
+  if (crop) vFilters.push(crop)
 
   if (hasSpeedAdjustment) {
     const rate = speedRate

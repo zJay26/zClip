@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zJay26/zClip/releases/download/v3.0.0/zClip.Setup.3.0.0.exe"><strong>Download for Windows</strong></a>
+  <a href="https://github.com/zJay26/zClip/releases/download/v3.1.0/zClip.Setup.3.1.0.exe"><strong>Download for Windows</strong></a>
   ·
   <a href="#demo">Demo</a>
   ·
@@ -30,7 +30,7 @@
 </p>
 
 > [!WARNING]
-> The Windows installer for `v3.0.0` is not commercially code-signed. Windows may show an “Unknown publisher” or SmartScreen warning. Download only from this repository and verify it with `SHA256SUMS.txt`; see [First launch on Windows](#first-launch-on-windows).
+> The Windows installer for `v3.1.0` is not commercially code-signed. Windows may show an “Unknown publisher” or SmartScreen warning. Download only from this repository and verify it with `SHA256SUMS.txt`; see [First launch on Windows](#first-launch-on-windows).
 
 ## The problems zClip is built for
 
@@ -54,17 +54,17 @@
 
 ## Download
 
-Current version: `3.0.0`. Supported platform: Windows 10/11 x64.
+Current version: `3.1.0`. Supported platform: Windows 10/11 x64.
 
 <p align="center">
-  <a href="https://github.com/zJay26/zClip/releases/download/v3.0.0/zClip.Setup.3.0.0.exe">
+  <a href="https://github.com/zJay26/zClip/releases/download/v3.1.0/zClip.Setup.3.1.0.exe">
     <img src="https://img.shields.io/badge/Download_for_Windows-6D5DFB?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" />
   </a>
 </p>
 
-- [Read the release notes](https://github.com/zJay26/zClip/releases/tag/v3.0.0)
-- [Download SHA-256 checksums](https://github.com/zJay26/zClip/releases/download/v3.0.0/SHA256SUMS.txt)
-- [Check the signing status](https://github.com/zJay26/zClip/releases/download/v3.0.0/SIGNING_STATUS.txt)
+- [Read the release notes](https://github.com/zJay26/zClip/releases/tag/v3.1.0)
+- [Download SHA-256 checksums](https://github.com/zJay26/zClip/releases/download/v3.1.0/SHA256SUMS.txt)
+- [Check the signing status](https://github.com/zJay26/zClip/releases/download/v3.1.0/SIGNING_STATUS.txt)
 
 ## Start editing in three steps
 
@@ -83,12 +83,11 @@ Projects can be saved as `.zclip` files and reopened by double-clicking. Autosav
 - Apply seven transitions and position footage directly in the preview
 - Export the full timeline, selected clips, or a custom range with progress, speed, and ETA
 
-### What is new in v3.0.0
+### What is new in v3.1.0
 
-- Add stills, independent titles, fixed masks, size-limited batch exports and preview proxies. External MCP clients can simulate edits and inspect composited frames.
-- Existing v1 projects open in 3.0. New saves use v2. Use Save As to retain a copy for older versions.
-- Native menus, file pickers and export presets follow the interface language.
-- H.264 exports show the active encoder and fallback status. Eligible single clips can use hardware decoding and encoding. Filtered timelines can opt into hardware decoding while keeping CPU compositing.
+- Select a video or still image and open **Clip → Video → Crop frame**. Drag the edges or corners, or enter source-pixel coordinates and dimensions. Choose Free, Original, 16:9, 9:16, 4:3, 3:4 or 1:1.
+- Keep the project canvas or use **Match crop** to resize the shared canvas for all tracks. Undo both changes in one step. Source media stays intact.
+- Crops are saved per clip. Existing privacy regions stay aligned with the source. Use 3.1 or later to open projects with crops and keep a copy for older editors.
 
 ### Updating zClip
 
@@ -154,7 +153,7 @@ The installer does not yet use a paid commercial code-signing certificate. Downl
 <details>
 <summary>Can I open older .zclip projects?</summary>
 
-zClip 3.0 reads v1 projects and defaults missing frame rates to 30 FPS. New saves use schema v2. Use Save As to keep a copy for older readers.
+zClip 3.1 reads v1 and v2 projects and defaults missing frame rates to 30 FPS. New saves use schema v2. Use Save As to keep a copy for older readers.
 
 </details>
 

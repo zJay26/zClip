@@ -35,7 +35,7 @@ const fields = (properties: Record<string, Schema> = {}, required: string[] = []
   ({ type: 'object', properties, required, additionalProperties: false })
 const canvas = fields({ preset: choices('source', 'landscape', 'portrait', 'square', 'social', 'custom'),
   width: int, height: int, backgroundColor: str })
-const operations = choices('trim', 'speed', 'volume', 'pitch', 'transform', 'fade', 'privacy')
+const operations = choices('trim', 'speed', 'volume', 'pitch', 'transform', 'fade', 'privacy', 'crop')
 const transitions = choices('crossfade', 'fadeblack', 'fadewhite', 'wipeleft', 'wiperight', 'slideleft', 'slideright')
 const timedText = { startTime: num, endTime: num, text: str }
 const timingRequired = ['startTime', 'endTime', 'text']
@@ -78,7 +78,7 @@ const editorTools = [
   editor('move_clip', 'Move a clip to a timeline start time and optional track index.', fields({ clipId: str, startTime: num, trackIndex: int }, ['clipId', 'startTime'])),
   editor('delete_clips', 'Delete specified clips and optionally close their gap.', fields({ clipIds: array(str, 10000), closeGap: bool }, ['clipIds'])),
   editor('remove_gaps', 'Close empty intervals in the timeline.'),
-  editor('set_clip_operation', 'Set enabled=true to apply. speed {rate:0.1..16} (still duration=trimmed seconds/rate), volume/pitch {percent}, transform {fit,scale,x,y,rotation,opacity,flipX,flipY}, fade {fadeIn,fadeOut}, privacy {mode:mosaic|blur,x,y,width,height,strength} with source region in percent, strength 1..100.', fields({ clipId: str, operation: operations, params: obj, enabled: bool }, ['clipId', 'operation', 'params'])),
+  editor('set_clip_operation', 'Set enabled=true to apply. speed {rate:0.1..16} (still duration=trimmed seconds/rate), volume/pitch {percent}, transform {fit,scale,x,y,rotation,opacity,flipX,flipY}, fade {fadeIn,fadeOut}, crop {x,y,width,height} in integer source pixels before transform, privacy {mode:mosaic|blur,x,y,width,height,strength} with source region in percent, strength 1..100.', fields({ clipId: str, operation: operations, params: obj, enabled: bool }, ['clipId', 'operation', 'params'])),
   editor('add_transition', 'Apply a transition between adjacent video clips.', fields({ transitionType: transitions, leftClipId: str, rightClipId: str, duration: num }, ['transitionType', 'leftClipId', 'rightClipId'])),
   editor('delete_transition', 'Remove a transition by ID.', fields({ transitionId: str }, ['transitionId'])),
   editor('add_audio_fade', 'Apply a fade-in or fade-out to an audio-capable clip.', fields({ clipId: str, kind: choices('in', 'out'), duration: num }, ['clipId', 'kind'])),

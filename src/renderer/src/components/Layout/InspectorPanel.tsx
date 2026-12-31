@@ -8,6 +8,7 @@ import VolumeControl from '../Controls/VolumeControl'
 import PitchControl from '../Controls/PitchControl'
 import CanvasControl from '../Controls/CanvasControl'
 import TransformControl from '../Controls/TransformControl'
+import CropControl from '../Controls/CropControl'
 import FadeControl from '../Controls/FadeControl'
 import TransitionControl from '../Controls/TransitionControl'
 import { InspectorSection, SegmentedControl } from '../ui'
@@ -136,7 +137,10 @@ const InspectorPanel: React.FC<{ seekTo?: (time: number) => void; onOpenAiSettin
             </div>
             {isVideoClip && (
               <InspectorSection title={t('画面', 'Video')} icon={<Move aria-hidden {...sectionIcon} />} storageKey="video">
-                <TransformControl />
+                <div className="space-y-3">
+                  <CropControl key={selectedClip.id} clip={selectedClip} seekTo={seekTo} />
+                  <TransformControl />
+                </div>
               </InspectorSection>
             )}
             <InspectorSection title={t('时间', 'Timing')} icon={<Timer aria-hidden {...sectionIcon} />} storageKey="timing">

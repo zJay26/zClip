@@ -148,6 +148,7 @@ const TimelineClipBlock: React.FC<TimelineClipBlockProps> = ({
       const percent = (pitchOp.params as PitchParams).percent
       badges.push(t(`音调 ${Math.round(percent)}%`, `Pitch ${Math.round(percent)}%`))
     }
+    if (isVideo && opsForClip.some(op => op.enabled && op.type === 'crop')) badges.push(t('裁切', 'Crop'))
     if (transformOp && isVideo) {
       const transform = transformOp.params as TransformParams
       if (

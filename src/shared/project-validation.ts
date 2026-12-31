@@ -1,4 +1,6 @@
+import { cropFits } from './crop'
 import type {
+  CropParams,
   AudioFadeSegment,
   MediaInfo,
   MediaOperation,
@@ -28,6 +30,7 @@ const OPERATION_RANGES = {
   speed: { rate: [0.1, 16] },
   volume: { percent: [0, 1000] },
   pitch: { percent: [25, 400] },
+  crop: { x: [0, 32767], y: [0, 32767], width: [1, 32768], height: [1, 32768] },
   privacy: { x: [0, 99], y: [0, 99], width: [1, 100], height: [1, 100], strength: [1, 100] },
   fade: { fadeIn: [0, 3600], fadeOut: [0, 3600] },
   transform: { scale: [0.1, 4], x: [-2000, 2000], y: [-2000, 2000], opacity: [0, 100] }
@@ -102,6 +105,7 @@ export function isMediaOperation(value: unknown): value is MediaOperation {
   const ranges = OPERATION_RANGES[value.type as OperationType]
   if (!Object.entries<NumberRange>(ranges).every(([key, [min, max]]) => finite(params[key], min, max))) return false
   switch (value.type) {
+    case 'crop': return cropFits(params as unknown as CropParams, { width: 32768, height: 32768 })
     case 'privacy':
       return (params.mode === 'mosaic' || params.mode === 'blur') &&
         Number(params.x) + Number(params.width) <= 100 && Number(params.y) + Number(params.height) <= 100
@@ -230,6 +234,8 @@ export function isProjectData(value: unknown): value is ProjectData {
       operationTypes.add(operation.type)
     }
     const clip = clipsById.get(clipId)
+    const crop = operations.find(item => item.type === 'crop')
+    if (crop && (clip?.track !== 'video' || !cropFits(crop.params as CropParams, clip.mediaInfo))) return false
     const trim = operations.find((item) => item.type === 'trim')
     if (clip && trim) {
       const params = trim.params as { startTime: number; endTime: number }

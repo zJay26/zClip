@@ -77,6 +77,34 @@ export async function checkExportWorkflow(cdp, projectPath, screenshotPath) {
   await click(button('关闭', privacy))
   await wait(`!document.querySelector('[data-preview-mask], [data-preview-mask-handle]')`)
 
+  // Exercise the real packaged decoder, CSS geometry, pointer capture and one-step undo.
+  const clipPanel = "document.querySelector('#inspector-panel-clip')"
+  await click(button('画面裁切', clipPanel))
+  await wait(`document.querySelector('[data-crop-frame] video')?.readyState >= 2`)
+  await click(button('1:1'))
+  await click(button('匹配裁切'))
+  await wait(`${dialog}.textContent.includes('360 × 360')`)
+  const dragPoint = await cdp.evaluate(`(() => {
+    const box = document.querySelector('[data-crop-selection]').getBoundingClientRect()
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+  })()`)
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...dragPoint, button: 'left', clickCount: 1 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...dragPoint, x: dragPoint.x + 32, button: 'left', buttons: 1 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...dragPoint, x: dragPoint.x + 32, button: 'left', clickCount: 1 })
+  await wait(`parseFloat(document.querySelector('[data-crop-selection]').style.left) > 22`)
+  await cdp.capture(screenshotPath.replace(/\.png$/i, '-crop.png'))
+  await click(button('应用裁切'))
+  const stage = "document.querySelector('[data-preview-timeline-time]')"
+  const layer = "document.querySelector('[data-preview-crop] video[data-preview-video=main]')"
+  await wait(`!${dialog} && ${layer} && parseFloat(${layer}.style.left) < -39 &&
+    Math.abs(${stage}.clientWidth - ${stage}.clientHeight) <= 1`)
+  await cdp.evaluate(`document.querySelector('[aria-label="时间线编辑区"]').focus()`)
+  for (const type of ['rawKeyDown', 'keyUp']) {
+    await cdp.send('Input.dispatchKeyEvent', { type, code: 'KeyZ', key: 'z', windowsVirtualKeyCode: 90, modifiers: 2 })
+  }
+  await wait(`!document.querySelector('[data-preview-crop]') && ${stage}.clientWidth > ${stage}.clientHeight`)
+  console.log('Crop UI QA: square preset, source drag, canvas resize, live video and undo passed')
+
   await click(`document.querySelector('#inspector-tab-subtitles')`)
   const panel = `document.querySelector('#inspector-panel-subtitles')`
   await wait(panel)

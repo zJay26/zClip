@@ -5,7 +5,15 @@ export type AppLanguage = 'zh-CN' | 'en'
 // ============================================================
 
 /** 支持的媒体操作类型 */
-export type OperationType = 'trim' | 'speed' | 'volume' | 'pitch' | 'transform' | 'fade' | 'privacy'
+export type OperationType = 'trim' | 'speed' | 'volume' | 'pitch' | 'transform' | 'fade' | 'privacy' | 'crop'
+
+/** Integer pixels in the display-oriented source, before clip transforms. */
+export interface CropParams {
+  x: number
+  y: number
+  width: number
+  height: number
+}
 
 /** Region coordinates are percentages of the untransformed source. */
 export interface PrivacyParams {
@@ -93,6 +101,7 @@ export type OperationParams =
   | TransformParams
   | FadeParams
   | PrivacyParams
+  | CropParams
 
 /** 统一的媒体操作抽象 — 所有编辑行为都可描述为此结构 */
 interface OperationBase<T extends OperationType, P extends OperationParams> {
@@ -110,6 +119,7 @@ export type TypedMediaOperation =
   | OperationBase<'transform', TransformParams>
   | OperationBase<'fade', FadeParams>
   | OperationBase<'privacy', PrivacyParams>
+  | OperationBase<'crop', CropParams>
 
 /**
  * 可编辑操作保留宽类型以支持通用 patch API；在解析、导出等边界使用

@@ -184,3 +184,12 @@ describe('export attempt lifecycle', () => {
     expect(send.mock.calls.filter(([event]) => event === IPC_CHANNELS.EXPORT_COMPLETE)).toHaveLength(0)
   })
 })
+
+it('keeps crop before composition and avoids direct GPU passthrough even on a source-sized canvas', () => {
+  const compile = (enabled: boolean) => buildTimelineFFmpegArgs([source], {
+    v: [{ id: 'crop', type: 'crop', enabled, params: { x: 101, y: 18, width: 321, height: 180 } }]
+  }, 'out.mp4', { w: 640, h: 360 }, 6, [], [], encoding, 'mp4', undefined, undefined, undefined,
+  'nvenc', undefined, undefined, 'prefer-hardware-decode')
+  expect(compile(true).join(' ')).toMatch(/hwdownload.*crop=w=321:h=180:x=101:y=18:exact=1,scale=640:360/)
+  expect(compile(false).join(' ')).not.toMatch(/crop=|hwdownload/)
+})

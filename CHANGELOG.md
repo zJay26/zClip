@@ -4,6 +4,18 @@ All notable changes to zClip are documented in this file.
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-31
+
+### Added
+
+- Crop video clips and stills with eight handles, aspect presets, pixel inputs and keyboard nudges ([#11](https://github.com/zJay26/zClip/issues/11)).
+- Keep the current canvas or resize the project to the selection in one undoable edit. Apply the same source region in previews, ordinary exports and batch exports.
+- Support source-pixel crop operations via MCP and check crop editing in the packaged Windows workflow.
+
+### Changed
+
+- Refresh the packaging dependency pins for js-yaml, tar, semver and minimatch.
+
 ## [3.0.0] - 2026-12-26
 
 ### Added
@@ -199,4 +211,5 @@ All notable changes to zClip are documented in this file.
 [2.4.0]: https://github.com/zJay26/zClip/compare/v2.3.0...v2.4.0
 [2.5.0]: https://github.com/zJay26/zClip/compare/v2.4.0...v2.5.0
 [2.5.1]: https://github.com/zJay26/zClip/compare/v2.5.0...v2.5.1
-[Unreleased]: https://github.com/zJay26/zClip/compare/v2.5.1...HEAD
+[3.1.0]: https://github.com/zJay26/zClip/compare/v3.0.0...v3.1.0
+[Unreleased]: https://github.com/zJay26/zClip/compare/v3.1.0...HEAD

@@ -11,6 +11,7 @@ import { clamp, formatTime, mediaUrlToPath, parseTime, toMediaUrl } from '../../
 import { useUiStore } from '../../stores/ui-store'
 import { togglePreviewFullscreen } from '../../lib/preview-fullscreen'
 import { findActiveSubtitles, fitDefaultCaption } from '@shared/subtitle-utils'
+import { activeCrop, type Size } from '@shared/crop'
 import { activePrivacy } from '@shared/privacy'
 import { getTimelineIndex } from '@shared/timeline-index'
 import SourceSurface from './SourceSurface'
@@ -21,6 +22,7 @@ import {
 } from '../../../../shared/timeline-utils'
 import { Badge, IconButton } from '../ui'
 import type {
+  CropParams,
   MediaOperation,
   TimelineClip,
   TransformParams,
@@ -74,6 +76,38 @@ function getSourceFrameRect(
     width,
     height
   }
+}
+
+// Scale by source percentages so a lower-resolution proxy uses the same crop.
+// Keep the decoder mounted when a buffer swaps roles or the crop changes.
+function sourceWindow(crop: CropParams, source: Size): React.CSSProperties {
+  return {
+    position: 'absolute', objectFit: 'fill', maxWidth: 'none', maxHeight: 'none',
+    left: `${-100 * crop.x / crop.width}%`, top: `${-100 * crop.y / crop.height}%`,
+    width: `${100 * source.width / crop.width}%`, height: `${100 * source.height / crop.height}%`
+  }
+}
+
+function FrameLayer({ clip, crop, canvasWidth, canvasHeight, style, children }: {
+  clip?: TimelineClip | null
+  crop?: CropParams
+  canvasWidth: number
+  canvasHeight: number
+  style: React.CSSProperties
+  children: (sourceStyle: React.CSSProperties) => React.ReactNode
+}) {
+  const frame = crop && getSourceFrameRect(canvasWidth, canvasHeight, crop.width, crop.height,
+    style.objectFit === 'cover' ? 'cover' : style.objectFit === 'fill' ? 'stretch' : 'contain')
+  const passThrough = { display: 'contents' }
+  return <div className="pointer-events-none absolute inset-0 overflow-hidden" style={crop ? style : passThrough}
+    data-preview-crop={crop && clip?.id}>
+    <div className="absolute overflow-hidden" style={frame ? {
+      left: `${100 * frame.left / canvasWidth}%`, top: `${100 * frame.top / canvasHeight}%`,
+      width: `${100 * frame.width / canvasWidth}%`, height: `${100 * frame.height / canvasHeight}%`
+    } : passThrough}>
+      {children(crop && clip ? sourceWindow(crop, clip.mediaInfo) : style)}
+    </div>
+  </div>
 }
 
 type TransitionSide = 'left' | 'right'
@@ -266,8 +300,10 @@ const PreviewVideoLayer: React.FC<{
   operationsByClip: Record<string, MediaOperation[]>
   currentTime: number
   playing: boolean
+  canvasWidth: number
+  canvasHeight: number
   style: React.CSSProperties
-}> = ({ clip, operationsByClip, currentTime, playing, style }) => {
+}> = ({ clip, operationsByClip, currentTime, playing, style, canvasWidth, canvasHeight }) => {
   const ref = useRef<HTMLVideoElement>(null)
   useEffect(() => {
     const cleanup: Array<() => void> = []
@@ -283,11 +319,12 @@ const PreviewVideoLayer: React.FC<{
     return () => cleanup.forEach((dispose) => dispose())
   }, [clip, currentTime, operationsByClip, playing])
   const mask = activePrivacy(operationsByClip[clip.id])
-  return <>
+  return <FrameLayer clip={clip} crop={activeCrop(operationsByClip[clip.id])} style={style}
+    canvasWidth={canvasWidth} canvasHeight={canvasHeight}>{sourceStyle => <>
     {!clip.mediaInfo.isImage && <video ref={ref} className="pointer-events-none absolute inset-0"
-      style={mask ? { ...style, opacity: 0 } : style} muted playsInline aria-hidden="true" />}
-    {(mask || clip.mediaInfo.isImage) && <SourceSurface clip={clip} mask={mask} video={ref} style={style} />}
-  </>
+      style={mask ? { ...sourceStyle, opacity: 0 } : sourceStyle} muted playsInline aria-hidden="true" />}
+    {(mask || clip.mediaInfo.isImage) && <SourceSurface clip={clip} mask={mask} video={ref} style={sourceStyle} />}
+  </>}</FrameLayer>
 }
 
 /** Current time that turns into a text field on click, so a time can be typed to jump there. */
@@ -398,6 +435,7 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
   const timeline = getTimelineIndex(clips, operationsByClip, transitions)
   const activeVideoLayers = timeline.videosAt(currentTime)
   const activeVideoClip = activeVideoLayers[activeVideoLayers.length - 1] ?? null
+  const currentCrop = activeVideoClip && activeCrop(operationsByClip[activeVideoClip.id])
   const currentMask = activeVideoClip && activePrivacy(operationsByClip[activeVideoClip.id])
   const timing = timeline.activeTransition(currentTime)
   const activeTransitionPreview = timing && {
@@ -590,8 +628,8 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
   const sourceFrameRect = getSourceFrameRect(
     canvasWidth,
     canvasHeight,
-    mediaInfo?.width || canvasWidth,
-    mediaInfo?.height || canvasHeight,
+    currentCrop?.width || mediaInfo?.width || canvasWidth,
+    currentCrop?.height || mediaInfo?.height || canvasHeight,
     transform.fit
   )
   const sourceFrameStyle: React.CSSProperties = {
@@ -699,6 +737,8 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
           .map((clip) => (
             <PreviewVideoLayer
               key={clip.id}
+              canvasWidth={canvasWidth}
+              canvasHeight={canvasHeight}
               clip={clip}
               operationsByClip={operationsByClip}
               currentTime={currentTime}
@@ -718,14 +758,15 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
           const mask = clip && activePrivacy(operationsByClip[clip.id])
           const useSurface = Boolean(mask || clip?.mediaInfo.isImage)
           return (
-            <React.Fragment key={index}>
+            <FrameLayer key={index} clip={clip} crop={clip ? activeCrop(operationsByClip[clip.id]) : undefined}
+              canvasWidth={canvasWidth} canvasHeight={canvasHeight} style={presentation.style}>{sourceStyle => <>
             <video
               ref={ref}
               data-preview-video={presentation.role}
               data-preview-buffer-index={index}
               data-preview-clip-id={videoBufferClipIds[index] || ''}
               className="pointer-events-none absolute inset-0"
-              style={useSurface ? hiddenVideoStyle : presentation.style}
+              style={useSurface ? hiddenVideoStyle : sourceStyle}
               onLoadedMetadata={() => onLoadedMetadata(index)}
               onEnded={() => onEnded(index)}
               loop={false}
@@ -749,8 +790,8 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
               aria-hidden="true"
             />
             {clip && useSurface && <SourceSurface key={clip.id} clip={clip} video={ref}
-              mask={mask || undefined} style={presentation.style} />}
-            </React.Fragment>
+              mask={mask || undefined} style={sourceStyle} />}
+            </>}</FrameLayer>
           )
         })}
         {transitionMatteStyle && (
@@ -796,7 +837,11 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({
               style={sourceFrameStyle}
             >
               {activeVideoClip && activeVideoClip.id === selectedClipId && currentMask && !playing && !hasTransitionPreview &&
-                <PrivacyHandle mask={currentMask} clipId={activeVideoClip.id} transform={transform} />}
+                <div className="absolute inset-0 overflow-hidden">
+                  <div className="absolute inset-0" style={currentCrop ? sourceWindow(currentCrop, activeVideoClip.mediaInfo) : undefined}>
+                    <PrivacyHandle mask={currentMask} clipId={activeVideoClip.id} transform={transform} />
+                  </div>
+                </div>}
             </div>
           </div>
         )}

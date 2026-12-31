@@ -14,6 +14,7 @@ import {
 } from './export-quality'
 import { buildAudioAdjustmentFilters } from './audio-filters'
 import { H264_FRAME_FORMAT, getHardwareDecodeInputArgs, canDecodeH264Frames, getH264EncoderArgs, getVp9ParallelArgs, type H264EncoderKind } from './hardware-encoder'
+import { cropFilter } from './crop-filter'
 import { privacyFilter } from './privacy-filter'
 
 const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
@@ -427,7 +428,7 @@ export function buildTimelineFFmpegArgs(
   // Keep trim, PTS, FPS and all sound processing. Only bypass pixel operations
   // that are identities for this particular source, canvas and timeline.
   const directFrames = Boolean(canDecode && sequentialVideoFastPath && !burnSubtitles && singleVideo &&
-    !operationsByClip[singleVideo.id]?.some(o => o.enabled && (o.type === 'privacy' || o.type === 'fade')) &&
+    !operationsByClip[singleVideo.id]?.some(o => o.enabled && (o.type === 'crop' || o.type === 'privacy' || o.type === 'fade')) &&
     singleVideo.mediaInfo.sampleAspectRatio === '1:1' && singleVideo.mediaInfo.isVariableFrameRate === false &&
     singleVideo.mediaInfo.width === outputSize?.w && singleVideo.mediaInfo.height === outputSize?.h &&
     singleVideo.mediaInfo.width % 2 === 0 && singleVideo.mediaInfo.height % 2 === 0 &&
@@ -555,6 +556,8 @@ export function buildTimelineFFmpegArgs(
       }
       const redaction = privacyFilter(ops, index)
       if (redaction) vFilters.push(redaction)
+      const crop = cropFilter(ops, clip.mediaInfo)
+      if (crop) vFilters.push(crop)
       if (directFrames) {
         vFilters.push('setsar=1', 'format=' + H264_FRAME_FORMAT[h264Encoder])
       } else if (outputSize) {

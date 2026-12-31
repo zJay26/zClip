@@ -1,4 +1,5 @@
-import type { MediaInfo, ProjectData } from '../../../shared/types'
+import { cropFits } from '@shared/crop'
+import type { CropParams, MediaInfo, ProjectData } from '../../../shared/types'
 import { translate as t } from '../contexts/preferences'
 import { preparePlayback } from '../lib/playback-proxy'
 import { commitProjectDrafts } from './project-drafts'
@@ -82,6 +83,14 @@ export function createProjectLoader(get: () => ProjectStore, set: SetPatch) {
       if (initial.documentRevision !== get().documentRevision || get().exporting || get().merging) {
         get().showToast(t('加载期间项目有变化，已保留当前编辑', 'Project changed during loading. Kept the current edits.'), 'info')
         return false
+      }
+      for (const clip of data.clips) {
+        const info = refreshed.get(clip.filePath)
+        const crop = data.operationsByClip[clip.id]?.find(op => op.type === 'crop')
+        if (info && crop && !cropFits(crop.params as CropParams, info)) {
+          refreshed.delete(clip.filePath)
+          missing.push(clip.filePath)
+        }
       }
       const clips = data.clips.map(c => ({ ...c, mediaInfo: refreshed.get(c.filePath) ?? c.mediaInfo }))
       active = undefined
